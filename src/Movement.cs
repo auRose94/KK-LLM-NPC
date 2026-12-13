@@ -475,6 +475,15 @@ namespace KKLLMNPC
 
         // Hard stop: clears the queued intent AND the controller input immediately,
         // so the body doesn't coast on a stale direction between think ticks.
+        // Clear follow mode and stop any active path — used when manual navigation
+        // breaks the follow (go_to/walk called) or the follow target is swallowed.
+        internal void ClearFollowMode()
+        {
+            _followMode = false;
+            StopMove();
+            lock (_stateLock) { _path = null; _pathIdx = 0; _pathGoalSet = false; }
+        }
+
         private void StopMove()
         {
             lock (_stateLock) { _moveTargetZ = 0f; _moveTargetX = 0f; _moveJump = false; _moveUntilTime = 0f; _crouch = 0f; }

@@ -220,13 +220,18 @@ DumpDir =                ; folder holding the *.full.json dumps (empty = off)
 ## [AgentFSM] — LLM-programmed behavior machines
 
 Each agent owns a behavior STATE MACHINE stored as its `fsm` skill (seeded
-with a standard one at first turn; the model edits it line-by-line with
-`skill add fsm | state idle ; on chat *hello* -> say Hi ; timer 420 -> say
-"still here"` — triggers: `enter`, `on chat <pat>`, `on event <pat>`,
-`timer <s>`; actions: `say`, `cmd <command>`, `emit`, `goto <state>`;
-chain with `then`). The runtime executes it every turn BEFORE the LLM is
-consulted — matched events are handled instantly and for free, unmatched
-ones flow to the model as usual, and machines persist as skills (saved
+with a standard one at first turn — greeting, idle dwell and regrow hooks;
+the model edits it line-by-line with
+`skill add fsm | state idle ; on chat "hello" -> say "Hi" then goto busy ;
+timer 420 -> say "still here"`). Triggers: `enter`, `on chat <pat>`,
+`on event <pat>`, `timer <s>`; actions: `say`, `cmd <command>`, `emit`,
+`goto <state>`; chain actions with `then` (outside quoted strings). Patterns are QUOTED STRINGS,
+matched as case-insensitive substrings (no wildcards). DSL steps
+(`state`, `enter`, `on chat`, `on event`, `timer`, `machine`, `start`)
+are kept by `skill add` — junk steps are still dropped. The runtime
+executes it every turn BEFORE the LLM is consulted — matched events are
+handled instantly and for free, unmatched ones flow to the model as
+usual, and machines persist as skills (saved
 lives and inherited bodies carry the behavior culture forward).
 
 ```ini

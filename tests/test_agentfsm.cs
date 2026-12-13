@@ -1,5 +1,5 @@
 // Tests for AgentStateMachineCore.cs — the LLM-programmed state machine: DSL
-// parsing (the skill-step format the model authors), wildcard trigger matching,
+// parsing (the skill-step format the model authors), quoted-pattern trigger matching,
 // tick semantics (one rule per tick, action budget, consumed lines, goto),
 // the standard machine, and round-trip safety. Pure C#, no UnityEngine;
 // compiled as part of run_tests.sh.
@@ -36,7 +36,7 @@ internal static class TestAgentFsm
             "machine mine",
             "state idle",
             "enter -> say \"waking\"",
-            "on chat *hello* -> say \"Hi!\" then goto greet",
+            "on chat \"hello\" -> say \"Hi!\" then goto greet",
             "state greet",
             "timer 20 -> goto idle");
         True(m.Find("idle") != null && m.Find("greet") != null, "parse: states");
@@ -44,7 +44,7 @@ internal static class TestAgentFsm
         var idle = m.Find("idle");
         True(idle.Rules.Count == 2, "parse: two rules in idle");
         True(idle.Rules[0].TriggerKind == "enter", "parse: enter trigger");
-        True(idle.Rules[1].TriggerKind == "chat" && idle.Rules[1].Pattern == "*hello*", "parse: chat trigger pattern");
+        True(idle.Rules[1].TriggerKind == "chat" && idle.Rules[1].Pattern == "hello", "parse: chat trigger pattern");
         True(idle.Rules[1].Actions.Count == 1 && idle.Rules[1].Actions[0].Kind == "say" && idle.Rules[1].Actions[0].Text == "Hi!", "parse: say action unquoted");
         True(idle.Rules[1].Goto == "greet", "parse: goto chains");
         var greet = m.Find("greet");
@@ -54,11 +54,25 @@ internal static class TestAgentFsm
         True(m2.States.Count == 1, "parse: junk lines ignored");
     }
 
+    // " then " inside a quoted say text is speech, not an action chain.
+    private static void TestThenInsideQuotes()
+    {
+        var m = ParseLines("state idle", "on chat \"hello\" -> say \"wait — then green\"");
+        var idle = m.Find("idle");
+        True(idle.Rules.Count == 1, "then-in-quotes: one rule");
+        True(idle.Rules[0].Actions.Count == 1, "then-in-quotes: one action (got " + idle.Rules[0].Actions.Count + ")");
+        True(idle.Rules[0].Actions[0].Kind == "say" && idle.Rules[0].Actions[0].Text == "wait — then green", "then-in-quotes: say text intact");
+        // real then-chains still split outside quotes
+        var m2 = ParseLines("state idle", "on chat \"hello\" -> say \"Hi\" then cmd echo wave");
+        var idle2 = m2.Find("idle");
+        True(idle2.Rules[0].Actions.Count == 2, "then-outside-quotes: two actions (got " + idle2.Rules[0].Actions.Count + ")");
+    }
+
     private static void TestTick()
     {
         var m = ParseLines(
             "state idle",
-            "on chat *hello* -> say \"Hi\" then cmd echo wave then goto greet",
+            "on chat \"hello\" -> say \"Hi\" then cmd echo wave then goto greet",
             "state greet",
             "timer 20 -> goto idle");
 
@@ -92,14 +106,14 @@ internal static class TestAgentFsm
         var r5 = AgentStateMachineCore.Tick(m3, new AgentStateMachineCore.TickInput { State = "idle", DwellSeconds = 10f, Lines = new string[0] });
         True(!r5.Fired, "tick: enter does not fire when settled");
 
-        // wildcard patterns: * matches runs
-        var m4 = ParseLines("state idle", "on event *REGROW* -> say \"on it\"");
+        // quoted substring patterns
+        var m4 = ParseLines("state idle", "on event \"REGROW FLOW\" -> say \"on it\"");
         var r6 = AgentStateMachineCore.Tick(m4, new AgentStateMachineCore.TickInput
         {
             State = "idle", DwellSeconds = 1,
             Lines = new[] { "[event] REGROW FLOW begun: the player is converting" },
         });
-        True(r6.Fired, "tick: wildcard matches mid-line");
+        True(r6.Fired, "tick: quoted pattern matches mid-line");
 
         // action budget: 6 actions, only MaxActionsPerTick execute
         var m5 = ParseLines("state idle", "enter -> say a then say b then say c then say d then say e then say f");
@@ -112,6 +126,9 @@ internal static class TestAgentFsm
         var m = AgentStateMachineCore.Parse(AgentStateMachineCore.StandardSteps());
         True(m.States.Count >= 2, "standard: at least two states");
         True(m.Find("idle") != null, "standard: idle state");
+        var idleS = m.Find("idle");
+        var evRule = idleS.Rules.Find(rule => rule.TriggerKind == "event");
+        True(evRule != null && evRule.Actions.Count == 1, "standard: event rule with 'then' in say text has 1 action");
         var input = new AgentStateMachineCore.TickInput
         {
             State = "idle", DwellSeconds = 3,
@@ -126,7 +143,7 @@ internal static class TestAgentFsm
         var big = AgentStateMachineCore.Parse(lines);
         True(big.States.Count == AgentStateMachineCore.MaxStates, "limits: state cap");
         var ruleLines = new List<string> { "state idle" };
-        for (int i = 0; i < 30; i++) ruleLines.Add("on chat *" + i + "* -> say " + i);
+        for (int i = 0; i < 30; i++) ruleLines.Add("on chat \"" + i + "\" -> say " + i);
         var big2 = AgentStateMachineCore.Parse(ruleLines);
         True(big2.Find("idle").Rules.Count == AgentStateMachineCore.MaxRulesPerState, "limits: rule cap");
     }
@@ -136,6 +153,7 @@ internal static class TestAgentFsm
         TestParse();
         TestTick();
         TestStandardAndGuards();
+        TestThenInsideQuotes();
 
         if (_failed > 0)
         {

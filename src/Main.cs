@@ -21,7 +21,7 @@ using Photon.Realtime;
 
 namespace KKLLMNPC
 {
-    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.13.2")]
+    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.14.0")]
     public partial class LLMNPCPlugin : BaseUnityPlugin, Photon.Realtime.IOnEventCallback
     {
         // Expose logger for NPCInstance (BaseUnityPlugin.Logger is protected).
@@ -93,6 +93,7 @@ namespace KKLLMNPC
         internal ConfigEntry<int> _cfgVisionEvery;
         internal ConfigEntry<string> _cfgVisionPrompt;
         internal ConfigEntry<string> _cfgVisionPromptFile;
+        internal ConfigEntry<bool> _cfgVisionGrounded;
         internal ConfigEntry<bool> _cfgVisionDebug;
         internal ConfigEntry<string> _cfgVisModel;
         internal ConfigEntry<string> _cfgVisEndpoint;
@@ -571,11 +572,13 @@ namespace KKLLMNPC
             _cfgSceneDumpDir = Config.Bind("SceneKnowledge", "DumpDir", "",
                 "Directory holding the scene-dump *.full.json files. Empty = the gazetteer is off (live senses only). Example: the KodotKare port's scene_dumps/scene folder.");
             _cfgAgentFsmMode = Config.Bind("AgentFSM", "Mode", "assist",
-                "The LLM-programmed state machine (v1.12.0): each agent owns a behavior machine stored as its 'fsm' skill (seeded with a standard one; edit with 'skill add fsm | state idle ; on chat *hello* -> say Hi' — line by line). off = machines don't run. assist = the machine acts first on each turn's events, the LLM still polls every beat (safe rollout). full = a machine that consumed every event SKIPS the LLM turn entirely — the token economy for multi-avatar play, with a forced-poll ladder (direct chat never skips; a periodic check-in hands the model a digest so it can refine the machine). Machines persist as skills, so saved lives and inherited bodies carry the behavior culture forward.");
+                "The LLM-programmed state machine (v1.12.0): each agent owns a behavior machine stored as its 'fsm' skill (seeded with a standard one; edit with 'skill add fsm | state idle ; on chat \"hello\" -> say \"Hi\" then goto busy' — line by line). off = machines don't run. assist = the machine acts first on each turn's events, the LLM still polls every beat (safe rollout). full = a machine that consumed every event SKIPS the LLM turn entirely — the token economy for multi-avatar play, with a forced-poll ladder (direct chat never skips; a periodic check-in hands the model a digest so it can refine the machine). Machines persist as skills, so saved lives and inherited bodies carry the behavior culture forward.");
             _cfgVisionEvery = Config.Bind("Vision", "EveryNTicks", 3, "Run the vision pass every N action ticks (lower = more aware, slower)");
             _cfgVisionPrompt = Config.Bind("Vision", "Prompt",
                 "",
                 "DEPRECATED inline override — the vision caption prompt lives in a FILE now ([Vision] PromptFile = system_prompt_vision.txt, also embedded in the DLL as a fallback; {stereo} expands live). Empty (the new default) = use the file. Old installs carry the old caption text here as an auto-written default; DELETE THIS LINE (or empty it) to switch to the file — while it holds text, it wins over the file. A genuinely customized text keeps working exactly as before.");
+            _cfgVisionGrounded = Config.Bind("Vision", "GroundedPrompt", false,
+                "Use the grounded vision prompt (system_prompt_vision_improved.txt) with known-objects grounding. Reduces hallucination by telling the vision model what objects are actually nearby. Experimental — test with Qwen-VL or similar vision-capable models.");
             _cfgVisionPromptFile = Config.Bind("Vision", "PromptFile", "system_prompt_vision.txt",
                 "Chat-template file for the vision caption pass (relative to the game dir; also searched in the plugin dir and CWD). Placeholders: {stereo} expands to the stereo-vision clause (only when [Vision] Enabled is on, with [Vision] StereoIPD). An existing file overrides the built-in caption text; an explicitly customized [Vision] Prompt still wins over the file.");
             _cfgVisModel = Config.Bind("VisionModel", "Model", "", "Vision model for the scene-caption pass (only used if [Vision] Enabled=true; off by default). Blank = use LLM.Model");

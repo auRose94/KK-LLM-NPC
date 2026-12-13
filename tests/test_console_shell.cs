@@ -831,6 +831,16 @@ static class ConsoleShellTests
         Assert(r2.Error == null && r2.Steps.Count == 2, "junk step dropped (kept " + (r2.Steps == null ? -1 : r2.Steps.Count) + ")");
         Assert(r2.Steps[0] == "get egg", "first step kept");
 
+        // FSM DSL steps survive the skill add filter (the fsm machine is a skill)
+        var rDsl = ConsoleShell.SkillParseAdd("fsm | machine demo; start idle; state idle; enter -> say \"awake\"; on chat \"hello\" -> say \"hi\" then goto idle; and then the magic happens", 24, 10, 90);
+        Assert(rDsl.Error == null, "fsm DSL add parses (got: " + rDsl.Error + ")");
+        Assert(rDsl.Steps != null && rDsl.Steps.Count == 5, "5 DSL steps kept (got " + (rDsl.Steps == null ? -1 : rDsl.Steps.Count) + ")");
+        Assert(rDsl.Steps != null && rDsl.Steps.Contains("state idle"), "state idle kept");
+        Assert(rDsl.Steps != null && rDsl.Steps.Contains("machine demo") && rDsl.Steps.Contains("start idle"), "machine/start DSL kept");
+        Assert(rDsl.Steps != null && rDsl.Steps.Contains("enter -> say \"awake\""), "enter DSL kept");
+        Assert(rDsl.Steps != null && rDsl.Steps.Contains("on chat \"hello\" -> say \"hi\" then goto idle"), "on chat DSL kept");
+        Assert(rDsl.Steps != null && !rDsl.Steps.Contains("and then the magic happens"), "junk DSL step still dropped");
+
         // errors
         Assert(ConsoleShell.SkillParseAdd("no bar here", 24, 10, 90).Error != null, "missing | refused");
         Assert(ConsoleShell.SkillParseAdd("x | ; ; ;", 24, 10, 90).Error != null, "no valid steps refused");

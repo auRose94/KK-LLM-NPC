@@ -254,6 +254,13 @@ namespace KKLLMNPC
         // station, the way the old standalone jump tool did). Long travel is go_to.
         private object ToolWalk(JsonObj p)
         {
+            // Manual navigation breaks follow mode — the agent wants to go their own way.
+            if (_followMode)
+            {
+                ClearFollowMode();
+                Logger.LogInfo("[" + MyName() + "] walk called while following — follow mode OFF");
+            }
+
             float speed = p.F("speed", 1f);
             float strafe = p.F("strafe", 0f);         // right=+/left=-, -1..1
             bool jump = p.B("jump", false);
@@ -437,6 +444,13 @@ namespace KKLLMNPC
         private object ToolGoTo(JsonObj p)
         {
             if (!IsAlive(_kobold)) return new { ok = false, reason = "no_body" };
+
+            // Manual navigation breaks follow mode — the agent wants to go their own way.
+            if (_followMode)
+            {
+                ClearFollowMode();
+                Logger.LogInfo("[" + MyName() + "] go_to called while following — follow mode OFF");
+            }
 
             string name = p.S("name", "");
             bool hasId = p.Has("id");

@@ -197,9 +197,92 @@ namespace KKLLMNPC
                 if (path.Length > 0) file = TryReadPromptFile(path);
             }
             catch (Exception) { }
-            string chosen = PromptSource.Choose(inline, file, PromptSource.Embedded("system_prompt_vision.txt"));
-            var vars = new Dictionary<string, string> { ["{stereo}"] = StereoClause() };
+
+            // If grounded prompt is enabled and no custom prompt is set, use the improved grounded prompt
+            bool useGrounded = _cfgVisionGrounded != null && _cfgVisionGrounded.Value;
+            string embeddedFallback = useGrounded ? "system_prompt_vision_improved.txt" : "system_prompt_vision.txt";
+
+            string chosen = PromptSource.Choose(inline, file, PromptSource.Embedded(embeddedFallback));
+            var vars = new Dictionary<string, string>
+            {
+                ["{stereo}"] = StereoClause(),
+                ["{known_objects}"] = BuildVisionGrounding(),
+                ["{key_places}"] = BuildKeyPlacesSummary(),
+            };
             return TextUtil.ExpandTemplate(chosen, vars);
+        }
+
+        // Build grounding context for the vision prompt: known nearby objects.
+        // This gives the vision model a list of expected objects to look for, reducing hallucination.
+        private string BuildVisionGrounding()
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var nearby = DescribeNearby();
+                if (nearby != null && nearby.Count > 0)
+                {
+                    sb.AppendLine("Nearby objects:");
+                    foreach (var obj in nearby)
+                    {
+                        var dict = obj as Dictionary<string, object>;
+                        if (dict == null) continue;
+                        string name = dict.ContainsKey("n") ? dict["n"]?.ToString() : null;
+                        string kind = dict.ContainsKey("i") ? dict["i"]?.ToString() : null;
+                        if (!string.IsNullOrEmpty(name))
+                        {
+                            sb.Append("- ");
+                            if (!string.IsNullOrEmpty(kind)) sb.Append(kind + ": ");
+                            sb.AppendLine(name);
+                        }
+                    }
+                }
+                else
+                {
+                    sb.AppendLine("Nearby objects: (none detected)");
+                }
+            }
+            catch (Exception)
+            {
+                sb.AppendLine("Nearby objects: (error retrieving)");
+            }
+            return sb.ToString();
+        }
+
+        // Build a summary of key places (map-wide landmarks) for vision grounding.
+        private string BuildKeyPlacesSummary()
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var places = KeyPlacesList();
+                if (places != null && places.Count > 0)
+                {
+                    sb.AppendLine("Key places (map-wide):");
+                    foreach (var place in places)
+                    {
+                        var dict = place as Dictionary<string, object>;
+                        if (dict == null) continue;
+                        string name = dict.ContainsKey("n") ? dict["n"]?.ToString() : null;
+                        string kind = dict.ContainsKey("i") ? dict["i"]?.ToString() : null;
+                        if (!string.IsNullOrEmpty(name))
+                        {
+                            sb.Append("- ");
+                            if (!string.IsNullOrEmpty(kind)) sb.Append(kind + ": ");
+                            sb.AppendLine(name);
+                        }
+                    }
+                }
+                else
+                {
+                    sb.AppendLine("Key places: (none known)");
+                }
+            }
+            catch (Exception)
+            {
+                sb.AppendLine("Key places: (error retrieving)");
+            }
+            return sb.ToString();
         }
 
         // The stereo-vision sentence, built dynamically (the Config default bakes

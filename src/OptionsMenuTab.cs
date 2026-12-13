@@ -55,6 +55,35 @@ namespace KKLLMNPC
     // ------------------------------------------------------------------
     internal class KKSetGroup : SettingGroup { }
 
+    // ------------------------------------------------------------------
+    // Apply feedback (2026-11-27, Rose: "I can't tell if the settings get
+    // applied when I save or set a value" — the VR rig's tab port answered
+    // the same question by logging every proxy write). The proxies write
+    // BepInEx's ConfigEntry at SetValue time and the config file persists
+    // immediately (SaveOnConfigSet defaults on — nothing in Main.cs turns
+    // it off), so "applied" and "autosaved" are the same moment. The log
+    // line is the proof. One improvement over the VR rig's version: no-op
+    // writes log nothing, so the boot-time Load() pass (which re-asserts
+    // the stored value through SetValue) stays silent instead of flooding
+    // ~120 "set to" lines at injection.
+    // ------------------------------------------------------------------
+    internal static class ApplyFeedback
+    {
+        internal static void Applied(ConfigEntryBase entry, object before, object after)
+        {
+            if (Equals(before, after)) return;
+            try
+            {
+                string text = after is float f
+                    ? f.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : after != null ? after.ToString() : "";
+                LLMNPCPlugin.Log.LogInfo("config " + entry.Definition.Section + ":" + entry.Definition.Key
+                    + " set to " + text + " (live — autosaved)");
+            }
+            catch (Exception) { }
+        }
+    }
+
     internal class KKSetFloat : SettingFloatClamped
     {
         public ConfigEntry<float> Entry;
@@ -73,7 +102,7 @@ namespace KKLLMNPC
         public override void SetValue(float value)
         {
             base.SetValue(value);
-            if (Entry != null) Entry.Value = value;
+            if (Entry != null) { object before = Entry.Value; Entry.Value = value; ApplyFeedback.Applied(Entry, before, value); }
         }
 
         public override void Load()
@@ -107,7 +136,7 @@ namespace KKLLMNPC
         public override void SetValue(int value)
         {
             base.SetValue(value);
-            if (Entry != null) Entry.Value = value;
+            if (Entry != null) { object before = Entry.Value; Entry.Value = value; ApplyFeedback.Applied(Entry, before, value); }
         }
 
         public override void Load()
@@ -140,7 +169,7 @@ namespace KKLLMNPC
         public override void SetValue(int value)
         {
             base.SetValue(value);
-            if (Entry != null) Entry.Value = value;
+            if (Entry != null) { object before = Entry.Value; Entry.Value = value; ApplyFeedback.Applied(Entry, before, value); }
         }
 
         public override void Load() { SetValue(Entry != null ? Entry.Value : 0); }
@@ -170,7 +199,7 @@ namespace KKLLMNPC
         public override void SetValue(int value)
         {
             base.SetValue(value);
-            if (Entry != null) Entry.Value = value >= 1;
+            if (Entry != null) { object before = Entry.Value; Entry.Value = value >= 1; ApplyFeedback.Applied(Entry, before, value >= 1); }
         }
 
         public override void Load() { SetValue(Entry != null && Entry.Value ? 1 : 0); }
@@ -205,7 +234,11 @@ namespace KKLLMNPC
             {
                 var vals = Enum.GetValues(EnumType);
                 if (value >= 0 && value < vals.Length && Entry != null)
+                {
+                    object before = Entry.BoxedValue;
                     Entry.BoxedValue = vals.GetValue(value);
+                    ApplyFeedback.Applied(Entry, before, Entry.BoxedValue);
+                }
             }
             catch (Exception) { }
         }
@@ -243,7 +276,7 @@ namespace KKLLMNPC
         public override void SetValue(string value)
         {
             base.SetValue(value);
-            if (Entry != null) Entry.Value = value;
+            if (Entry != null) { object before = Entry.Value; Entry.Value = value; ApplyFeedback.Applied(Entry, before, value); }
         }
 
         public override void Load() { SetValue(Entry != null ? Entry.Value ?? "" : ""); }
@@ -592,7 +625,7 @@ namespace KKLLMNPC
                 Build(menu);
                 _built = true;
                 L10n.WriteEnTemplate(AllStrings()); // translator template lands on disk once the key inventory is known
-                try { LLMNPCPlugin.Log.LogInfo("options menu: KKLLM tabs injected"); } catch (Exception) { }
+                try { LLMNPCPlugin.Log.LogInfo("options menu: KKLLM tabs injected — setting edits apply and autosave immediately (see the config <Section>:<Key> set lines)"); } catch (Exception) { }
             }
             catch (Exception e)
             {

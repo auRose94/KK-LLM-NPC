@@ -5,6 +5,154 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0] — 2026-12-12
+
+### Added (2026-12-12 — grounded vision prompt + follow mode fixes)
+
+- **Grounded vision prompt (experimental)** — Reduces hallucination in vision models
+  by injecting known-objects context into the prompt. When `[Vision] GroundedPrompt = true`,
+  the mod uses `system_prompt_vision_improved.txt` which includes a list of nearby objects
+  (from the game's physics system) and key places (map-wide landmarks). The vision model
+  is asked to match its observations against the known objects list, reducing "imagined"
+  objects. Structured JSON output makes validation easier. See `docs/VISION-GROUNDING.md`
+  for details.
+- **Follow mode refinements** — Manual navigation (`go_to`/`walk`) now breaks follow mode
+  automatically (new `ClearFollowMode()` in `Movement.cs`). Swallowing the follow target
+  (the player) clears the eater's follow mode (`SwallowManager.Begin()` checks `playerVictim`).
+
+### Added (2026-12-12 — the FSM DSL redesign + hot-path opts)
+
+- **Full DSL redesign of the behavior machine** (`src/AgentStateMachineCore.cs`).
+  Patterns are now QUOTED STRINGS (`on chat "hello"`), matched as
+  case-insensitive substrings — wildcard patterns (`*hello*`) are gone.
+  Multi-action rules chain with `then` (a `;` always splits skill steps,
+  so `;` cannot separate actions within one rule; `then` only splits OUTSIDE quoted strings).
+- **The standard `fsm` machine now actually installs.** The skill add
+  step filter used to drop every DSL line that isn't a real console
+  command, so only the `state idle` step survived and the machine never
+  ran. DSL steps (`state`, `enter`, `on chat`, `on event`, `timer`,
+  `machine`, `start`) are now kept (new `IsStepLine` leniency in
+  `ConsoleShell.SkillParseAdd`); junk steps are still dropped.
+- **New default machine** (`AgentStateMachineCore.StandardSteps`): a
+  greeting / idle / regrow starter set — awake greeting on enter, a
+  "hello" chat greeting, regrow hooks (`cmd regrow_player`, the
+  REGROW FLOW event line) and an idle dwell, plus a busy state with a
+  timer back to idle. A sensible base the model extends.
+- **Hot-path opts in `Llm.cs`**: `ParseChatResponse` only splits the
+  response into SSE lines when the payload actually carries `data: `
+  chunks (plain JSON responses skip the array allocation);
+  `QueryLLM` collects all appended `[INSTRUCTION]`/directive text in
+  one `StringBuilder` and appends it to the prompt once (repeated
+  `text +=` copied the whole prompt per directive);
+  the implicit-action word list and the small-model salvage tool list
+  are hoisted to static readonly fields (no per-call array allocation).
+
+### Changed (2026-12-12 — DSL syntax)
+
+- **DSL patterns must be quoted strings** — `on chat "hello"` (was
+  `on chat *hello*`), matched as case-insensitive substrings. The
+  `prompt_extras/fsm.txt` persona text, the `[AgentFSM]` config
+  description in `docs/CONFIG.md`, and the `[AgentFSM] Mode` config
+  description in `src/Main.cs` were updated to match.
+
+### Fixed (2026-12-12 — the fsm skill seeding)
+
+- **The standard fsm machine installs and runs.** Before this, every
+  non-console DSL step was silently dropped by the skill add filter,
+  so the seeded machine was just `state idle` and no enter/chat/event
+  or timer rules ever fired.
+- **`then` only splits outside quoted strings.** The action splitter
+  split naively on the literal " then ", so a say text containing
+  " then " (e.g. "wait — then green.") mis-parsed into extra bogus
+  actions.
+- **The standard machine now fits the skill caps.** It has 10 steps
+  (the redundant `machine demo` line was dropped — `start idle`
+  already sets the start state) and every step is within
+  `SkillStepMaxChars` (the REGROW FLOW say was shortened).
+
+### Fixed (2026-12-12 — follow mode)
+
+- **Manual navigation breaks follow mode.** When an agent in follow
+  mode calls `go_to` or `walk`, follow mode is now automatically
+  disabled — the agent wants to go their own way, and the follow
+  steering was fighting the manual path. (New `ClearFollowMode()`
+  helper in `Movement.cs` centralizes the cleanup.)
+- **Swallowing the follow target clears follow mode.** When the player
+  (the follow target) is swallowed by an agent, that agent's follow
+  mode is now turned off — the target is inside the eater's belly now,
+  not walking around nearby. (`SwallowManager.Begin()` checks
+  `playerVictim` and clears the eater's follow mode if it was on.)
+
+## [1.13.4] — 2026-12-12
+
+### Added (2026-12-12 — the "stuck in thought" loop fixes)
+
+- **New pure core `ThinkLoopCore`** (`src/ThinkLoopCore.cs`, unit suite
+  `tests/test_thinkloopcore.cs`, wired as the `thinkloop` suite) with three
+  helpers: `HasReasoningChannel` — detect a raw response that carries hidden
+  reasoning through ANY known channel (the Ollama/LM Studio `reasoning_content`
+  field, the OpenAI `reasoning` message field, or a think-block opener
+  `<think` / `<thinking`, case-insensitive); `BoostMaxTokens` — the
+  think-only max_tokens boost's math (current budget quadrupled, capped at
+  hardCap, degenerate inputs clamped); `NoActionDirective` — the "must act
+  now" directive text for a given no-action streak length.
+- **The think-only max_tokens boost now fires for any reasoning channel.**
+  The stall-retry condition used to match the literal `reasoning_content`
+  substring only, so models that emit their CoT through the `reasoning`
+  message field or think-block markers burned their whole token budget with
+  no action ever landing. `Llm.QueryLLM` now uses
+  `ThinkLoopCore.HasReasoningChannel` (also for the `_emptyContentRetry`
+  flag), and the retry re-posts with `ThinkLoopCore.BoostMaxTokens`.
+- **Stuck-loop fallback**: consecutive turns with no action (empty /
+  prose / reasoning-only reply with no recoverable act) increment
+  `_noActionStreak` (reset on a valid act); once the streak reaches
+  `ThinkLoopCore.NoActionStreakThreshold` (2), the next request gets a
+  one-shot `[INSTRUCTION] Your last N replies produced no action. Choose
+  ONE immediate action now (status, look_around, or go_to a nearby
+  object) and reply with ONLY the compact act JSON.` appended to the user
+  message.
+
+### Fixed (2026-12-12 — rambling prose no longer spoken as chat)
+
+- **Plain-text replies (no recoverable act) are no longer broadcast via
+  ToolSay.** The old path turned any prose into chat speech, so a model
+  "getting lost in thought" flooded the kobold's conversation with its
+  monologue. Prose is now recorded as the last thought (it still flows
+  into the next perception via the existing `last_thought` injection) and
+  `_lastAction` is set to `none` instead of `say`.
+- **Reasoning-only replies are recorded as the last thought but not
+  spoken.** The whole-reply reasoning channel (delta/message reasoning
+  fields, think blocks) is harvested into the last thought, but the
+  think blocks are no longer broadcast as speech, and `_lastAction` is
+  `none`.
+- **The previous tick's thought now feeds the next prompt.** Prose and
+  reasoning-only replies update `_lastThought`, so the next perception
+  carries the last thought (the existing `last_thought` injection) —
+  the "thoughts from the previous tick don't get used again" symptom.
+
+## [1.13.3] — 2026-11-27
+
+### Added (2026-11-27 — the options edits prove they applied)
+
+- **Apply feedback on every options-menu edit** (Rose: "I can't tell if the
+  settings get applied when I save or set a value"; the VR rig's tab port
+  shipped the same answer — mirrored here). Setting edits through the KKLLM
+  tabs write BepInEx's `ConfigEntry` at `SetValue` time and the config file
+  persists **immediately** (BepInEx's `SaveOnConfigSet` defaults on — the
+  game's Save button is a deliberate no-op on our proxies and can't stomp
+  them), so "applied" and "autosaved" are the same moment. Each real change
+  now logs `config <Section>:<Key> set to <value> (live — autosaved)` as
+  proof. One improvement over the VR rig's version: no-op writes log
+  nothing, so the boot-time `Load()` pass stays silent instead of flooding
+  ~120 "set to" lines at injection. Also verified against the VR session's
+  menu work: that round shipped the feedback logging only — its all-at-once
+  tooltip burst was explicitly "noted, not investigated" there, and the
+  game's UnityScriptableSettings framework has no tooltip system at all
+  (`Setting` carries just a label + group; the spawner and every widget
+  prefab have no tooltip objects) — a burst sighting needs a screenshot to
+  convict; the respawn-on-every-enable churn the spawner does is shared
+  with the game's own tabs.
+
 ## [1.13.2] — 2026-11-27
 
 ### Fixed (2026-11-27 — the options tabs finally render their settings)

@@ -24,7 +24,7 @@ weaken those gates casually; see `docs/VORE.md` before touching that area.
 ## Commands
 
 ```bash
-./run_tests.sh                  # all 26 pure-C# suites + python linter selftest — THE gate (CI runs this)
+./run_tests.sh                  # all 27 pure-C# suites + python linter selftest — THE gate (CI runs this)
 ./run_tests.sh json swallow     # subset by suite name (exact or prefix)
 tools/lint_config.py            # lint the game's live cfg vs docs/CONFIG.md (--selftest, --strict)
 ./check_syntax.sh               # parse-only check, no game install needed
@@ -64,7 +64,7 @@ src/                 ~50 files; 27 of them declare `partial class NPCInstance`
   Swallow.cs         vore/spectate runtime; SwallowLogic.cs = pure logic
   WebUI.cs           browser debug surface at http://127.0.0.1:8338/
   Json.cs            hand-rolled JSON parser/writer (no external deps)
-  <Name>Core.cs      pure-C# extract of Unity-coupled logic (PathCore, ContextCore, …)
+  <Name>Core.cs      pure-C# extract of Unity-coupled logic (PathCore, ContextCore, ThinkLoopCore, …)
 tests/               one self-contained suite per pure file; see tests/README.md
 prompt_extras/       per-module system-prompt guidance (.txt, auto-concatenated)
 system_prompt_*.txt  persona/world-rule prompt files, shipped to BepInEx/plugins/
@@ -166,8 +166,48 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
 - `CONTRIBUTING.md` — style, PR checklist, game-API integration notes
 - `wip/BASE-GAME-AI.md` — reverse-engineered game internals
 
-## Current state (2026-11-27)
+## Current state (2026-12-12)
 
+- **v1.14.0 (2026-12-12): the FSM DSL redesign + hot-path opts** (version
+  bumped in `src/Main.cs`). Full DSL redesign of the behavior machine
+  (`src/AgentStateMachineCore.cs`): patterns are QUOTED STRINGS
+  (`on chat "hello"`) matched as case-insensitive substrings (wildcards
+  removed); multi-action rules chain with `then` (`;` always splits
+  skill steps, so `;` cannot separate actions within one rule; `then` only splits OUTSIDE quoted strings).
+  Bug fix: `ConsoleShell.SkillParseAdd` now keeps FSM DSL steps
+  (`state`/`enter`/`on chat`/`on event`/`timer`/`machine`/`start`) via
+  a new `IsStepLine` leniency — before, every non-console DSL step was
+  silently dropped and the standard `fsm` machine never installed.
+  New default machine (`StandardSteps`): greeting / idle / regrow
+  basics (awake greeting, "hello" chat greeting, regrow hooks, idle
+  dwell, busy state) — a sensible starter set the model extends.
+  Hot paths (`src/Llm.cs`): `ParseChatResponse` only splits the
+  response into SSE lines when the payload carries `data: ` chunks
+  (plain JSON skips the array allocation); `QueryLLM` collects all
+  appended `[INSTRUCTION]`/directive text in one StringBuilder and
+  appends it once; the implicit-action word list and the small-model
+  salvage tool list are hoisted to static readonly fields.
+  Follow mode fixes: manual navigation (`go_to`/`walk`) now breaks
+  follow mode automatically (new `ClearFollowMode()` in `Movement.cs`);
+  swallowing the follow target (the player) clears the eater's follow
+  mode (`SwallowManager.Begin()` checks `playerVictim`).
+- **v1.13.4 (2026-12-12): the "stuck in thought" loop fixes — generalized
+  reasoning-channel detection, no more speaking prose, last-thought carry,
+  stuck-loop "must act now" escalation** (uncommitted; version bumped in
+  `src/Main.cs`). New pure core `src/ThinkLoopCore.cs` (unit suite
+  `tests/test_thinkloopcore.cs`, wired as the `thinkloop` suite): `HasReasoningChannel`
+  detects any hidden-reasoning channel (`reasoning_content`, the `reasoning`
+  message field, `<think`/`<thinking` markers), `BoostMaxTokens`
+  (quadrupled, capped at hardCap), `NoActionDirective`. The think-only
+  max_tokens boost now fires for ALL reasoning channels (was literal
+  `reasoning_content` only); plain-text and reasoning-only replies are no
+  longer broadcast via ToolSay (recorded as `_lastThought`, `_lastAction =
+  "none"`), so rambling doesn't become chat speech; the previous turn's
+  monologue flows into the next perception via the existing `last_thought`
+  injection; consecutive no-action turns (`_noActionStreak`, threshold
+  `ThinkLoopCore.NoActionStreakThreshold` = 2) trigger a one-shot
+  `[INSTRUCTION] ...must act now...` directive in the next request, reset
+  on a valid act.
 - **v1.13.2 (2026-11-27): options tabs actually render their settings —
   committed d3985c4, pushed, tagged and RELEASED same day** (GitHub release
   "v1.13.2 — the in-game options menu actually works now", three platform
@@ -269,7 +309,7 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
   of the line — matches the ray lanes), and FindPathSmoothed gained a
   deviation-tolerant simplification pass (drop posts whose removal keeps rays
   clear and stays within a body width; steps straighten, cliffs don't).
-26 C# suites.
+27 C# suites.
 - 2026-11-17 **LM Studio adoption (v1.4.0, committed in v1.5.0)** — the
   `[LMStudio]` section mirrors `[Ollama]`: watcher adopts an externally-running
   LM Studio via `/api/v0/models` (load state + REAL context window + quant in
@@ -336,7 +376,7 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
   `tests/test_turncore.cs` drives whole agent turns with a scripted fake LLM +
   fake world; `tests/test_soak.cs` is the long-horizon soak (3 agents ×
   `SOAK_ROUNDS` turns over pathological replies — CI's nightly schedule scales
-  it to 2000). 26 C# suites total.
+  it to 2000). 27 C# suites total.
 - v1.2.3 (2026-11-05): new default profile — rapid/immersive/Ollama-first.
   Shipped defaults now reflect a well-played setup (no existing config file is
   touched — BepInEx only writes a key on first launch). Ollama adoption

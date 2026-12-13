@@ -1734,6 +1734,20 @@ namespace KKLLMNPC
             // first-person honest ("my stomach is converting X", not "I am being
             // digested"). See the Digesting field note on NPCInstance.
             if (st.EaterNpc != null) { try { st.EaterNpc.Digesting = true; } catch (Exception) { } }
+            // If the eater was following the player and the player is now the victim,
+            // turn off follow mode — the target is inside the eater's belly now.
+            if (st.EaterNpc != null && playerVictim)
+            {
+                try
+                {
+                    if (st.EaterNpc._followMode)
+                    {
+                        st.EaterNpc.ClearFollowMode();
+                        LLMNPCPlugin.Log.LogInfo("[" + st.EaterNpc.GetMyName() + "] swallow victim is the follow target — follow mode OFF");
+                    }
+                }
+                catch (Exception) { }
+            }
             // Mid-play swallow belt: if the victim was penetrating the eater when
             // swallowed, the eater's _pen entry never sees a "pull out" — purge
             // both sides of the false penetration so no rhythm survives the meal.

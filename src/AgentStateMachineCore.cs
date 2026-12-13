@@ -9,20 +9,22 @@
 // skill entries, which saved lives already carry).
 //
 // DSL (stored as skill steps; `;` splits steps like skills, `then` chains
-// actions inside one rule):
+// actions inside one rule — `then` only splits OUTSIDE quoted strings).
+// Patterns are QUOTED STRINGS, matched as
+// case-insensitive substrings (no wildcards):
 //   state idle
 //   enter -> say "waking up"
-//   on chat *hello* -> say "Hi! I'm around" then goto idle
-//   on event *points at* -> say "ooh, where?" then goto attentive
+//   on chat "hello" -> say "Hi! I'm around" then goto idle
+//   on event "points at" -> say "ooh, where?" then goto attentive
 //   timer 300 -> say "still here~" then goto idle
 //   state attentive
 //   timer 20 -> goto idle
 //
 // Triggers: enter (fired once on state entry), on event <pattern>, on chat
-// <pattern> (both substring match, * = any run of chars), timer <seconds>
-// (state dwell). Actions: say <text>, cmd <line> (a real console command),
-// emit <text> (world event), goto <state>. Every tick fires AT MOST ONE rule
-// and executes at most MaxActionsPerTick actions — a machine can loop forever
+// <pattern> (both substring match), timer <seconds> (state dwell).
+// Actions: say <text>, cmd <line> (a real console command), emit <text>
+// (world event), goto <state>. Every tick fires AT MOST ONE rule and
+// executes at most MaxActionsPerTick actions — a machine can loop forever
 // without spinning the runtime.
 //
 // Pure C#: no UnityEngine — compiled into the headless test suite
@@ -48,7 +50,7 @@ namespace KKLLMNPC
         internal sealed class Rule
         {
             public string TriggerKind;  // enter | event | chat | timer
-            public string Pattern;      // event/chat substring ('*' wildcard); timer seconds as text
+            public string Pattern;      // event/chat substring (case-insensitive match); timer seconds as text
             public List<Action> Actions = new List<Action>();
             public string Goto;         // state name (null = stay)
         }
@@ -140,10 +142,9 @@ namespace KKLLMNPC
             else return null;
             if (r.TriggerKind != "enter" && r.Pattern.Length == 0) return null;
 
-            foreach (var part in act.Split(new[] { " then " }, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var part in SplitThenActions(act))
             {
                 string a = part.Trim();
-                if (a.Length == 0) continue;
                 string al = a.ToLowerInvariant();
                 var action = new Action();
                 if (al.StartsWith("say ", StringComparison.Ordinal)) { action.Kind = "say"; action.Text = Unquote(a.Substring(4).Trim()); }
@@ -155,6 +156,38 @@ namespace KKLLMNPC
                 r.Actions.Add(action);
             }
             return r.Actions.Count > 0 || r.Goto != null ? r : null;
+        }
+
+        // Split the action list on " then " — but not inside a quoted string:
+        // a say text may legitimately contain " then " (e.g. "wait — then green").
+        private static List<string> SplitThenActions(string act)
+        {
+            var parts = new List<string>();
+            int start = 0;
+            bool inQuote = false;
+            char quote = '\0';
+            for (int i = 0; i < act.Length; i++)
+            {
+                char c = act[i];
+                if (inQuote)
+                {
+                    if (c == quote) inQuote = false;
+                }
+                else if (c == '"' || c == '\'')
+                {
+                    inQuote = true; quote = c;
+                }
+                else if (i + 6 <= act.Length && act.Substring(i, 6) == " then ")
+                {
+                    string part = act.Substring(start, i - start).Trim();
+                    if (part.Length > 0) parts.Add(part);
+                    start = i + 6;
+                    i += 5;
+                }
+            }
+            string tail = act.Substring(start).Trim();
+            if (tail.Length > 0) parts.Add(tail);
+            return parts;
         }
 
         private static string Unquote(string s)
@@ -183,20 +216,13 @@ namespace KKLLMNPC
             public bool Fired;                                 // any rule fired at all
         }
 
-        // Wildcard-lite match: '*' matches any run of chars, else plain
-        // case-insensitive substring.
+        // Patterns are quoted strings matched as case-insensitive substrings.
         public static bool PatternMatch(string pattern, string text)
         {
             if (string.IsNullOrEmpty(pattern)) return false;
             string p = pattern.ToLowerInvariant();
             string t = (text ?? "").ToLowerInvariant();
-            int star = p.IndexOf('*');
-            if (star < 0) return t.Contains(p);
-            string head = p.Substring(0, star);
-            string tail = p.Substring(star + 1).Replace("*", "");
-            if (head.Length > 0 && !t.Contains(head)) return false;
-            if (tail.Length > 0 && !t.Contains(tail)) return false;
-            return true;
+            return t.Contains(p);
         }
 
         // The tick: current state's rules, in order; first matching trigger fires.
@@ -257,11 +283,15 @@ namespace KKLLMNPC
         {
             return new[]
             {
+                // (no "machine <name>" line — it is redundant with "start <name>"
+                // and SkillMaxSteps caps skills at 10 steps, so the busy→idle
+                // return timer must survive.)
+                "start idle",
                 "state idle",
                 "enter -> say \"...mm? oh — awake\"",
-                "on chat *hello* -> say \"Hello! I'm here — watching the world with you.\"",
-                "on chat *regrow* -> cmd regrow_player",
-                "on event *REGROW FLOW* -> say \"Hold on — I've got you. This is going to feel strange, then green.\"",
+                "on chat \"hello\" -> say \"Hello! I'm here — watching the world with you.\"",
+                "on chat \"regrow\" -> cmd regrow_player",
+                "on event \"REGROW FLOW\" -> say \"Hold on — then green.\"",
                 "timer 420 -> say \"quiet out here... I keep busy anyway\"",
                 "state busy",
                 "enter -> say \"on it — give me a moment\"",

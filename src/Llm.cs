@@ -995,19 +995,33 @@ namespace KKLLMNPC
                 string percep = perceptionJson;
                 if (percep.EndsWith("}")) percep = percep.Substring(0, percep.Length - 1) + mem + "}";
                 string text = "perception:" + percep;
+                // Appended directives are collected in one builder and appended to
+                // the prompt once — repeated text += would copy the whole prompt
+                // (perception + memory) on every directive.
+                var extra = new StringBuilder();
                 // Retry hint: after an empty-content (reasoning-only) response, append
                 // an instruction so the model replies with normal content this turn.
                 if (_emptyContentRetry)
                 {
                     _emptyContentRetry = false;
-                    text += "\n[INSTRUCTION] Your last reply contained only reasoning with no actual content. Reply with your answer as normal content, no reasoning.";
+                    extra.Append("\n[INSTRUCTION] Your last reply contained only reasoning with no actual content. Reply with your answer as normal content, no reasoning.");
+                }
+                // Stuck-loop escalation: after N consecutive no-action replies
+                // (empty / prose / reasoning-only with no recoverable act), the
+                // world is waiting for ONE action — tell the model so it stops
+                // looping on the same perception.
+                if (_noActionStreak >= ThinkLoopCore.NoActionStreakThreshold && !_noActionNudgeShown)
+                {
+                    _noActionNudgeShown = true;
+                    extra.Append("\n[INSTRUCTION] " + ThinkLoopCore.NoActionDirective(_noActionStreak));
                 }
 
-                // Non-consent steering: a flagged model is told it's driving an SFW
+                // Non-consent steering: a flagged model is told it's driving a SFW
                 // scene this turn (see NPCInstance.NonConsentSfwDirective). Appended to
                 // the user content so it reaches the model every turn while flagged.
                 if (NonConsentSteerSFWOnly())
-                    text += NonConsentSfwDirective();
+                    extra.Append(NonConsentSfwDirective());
+                text += extra.ToString();
 
                 // With a vision-capable action model, attach frames as proper
                 // image parts. Send past images (oldest first) plus current frame
@@ -1374,11 +1388,11 @@ namespace KKLLMNPC
                 // thought with no action"). Rather than wasting this tick on the
                 // next-turn hint, re-post ONCE with the token budget QUADRUPLED.
                 if (allowThinkBoost && toolName == null && (content == null || content.Length == 0)
-                    && rawResponse != null && rawResponse.Contains("reasoning_content"))
+                    && rawResponse != null && ThinkLoopCore.HasReasoningChannel(rawResponse))
                 {
                     int curTok = 1024;
                     try { object mt; if (payload.TryGetValue("max_tokens", out mt)) curTok = Convert.ToInt32(mt); } catch (Exception) { }
-                    int nextTok = curTok * 4; if (nextTok > 16384) nextTok = 16384;
+                    int nextTok = ThinkLoopCore.BoostMaxTokens(curTok, 16384);
                     payload["max_tokens"] = nextTok;
                     Logger.LogWarning("[" + MyName() + "] think-only reply (reasoning burned the whole " + curTok + "-token budget, no content) — retrying once with max_tokens " + nextTok);
                     return PostChatPayloadImpl(payload, out toolName, out toolArgs, callsOut, false);
@@ -1504,6 +1518,20 @@ namespace KKLLMNPC
             if (callsOut != null && !string.IsNullOrEmpty(n)) callsOut.Add(new ToolCallRec { Name = n, Args = a ?? "{}" });
         }
 
+        // Implicit single-action keys (flat object like {"walk": {...}}) — hoisted
+        // out of the loop (ExtractActArgs runs on every reply).
+        private static readonly string[] ImplicitActionWords = new[]
+        {
+            "go_to", "walk", "follow", "walk_ray", "survey", "stop", "look", "jump", "exit_station", "crouch", "move_to", "interact", "grab", "drop", "whisper", "throw", "say", "emote", "status", "radar", "report_issue"
+        };
+
+        // Tool words for the small-model freeform salvage (TrySalvageSmallModel) —
+        // hoisted out of the per-call loop.
+        private static readonly string[] SalvageToolWords = new[]
+        {
+            "go_to", "walk", "follow", "walk_ray", "survey", "interact", "move_to", "look_around", "look", "remember", "say", "jump", "exit_station", "crouch", "grab", "drop", "throw", "stop", "status", "report_issue", "radar", "none"
+        };
+
         // One structured tool call from the server (name + serialized arguments).
         internal class ToolCallRec
         {
@@ -1533,6 +1561,9 @@ namespace KKLLMNPC
 
             // Try SSE format first: lines prefixed with "data: ".
             bool anySSE = false;
+            // Only split into lines when the response actually carries SSE chunks
+            // ("data: " prefixes) — plain JSON responses skip the array allocation.
+            if (rawResponse.IndexOf("data: ", StringComparison.Ordinal) >= 0)
             foreach (var rawLine in rawResponse.Split('\n'))
             {
                 string line = rawLine.TrimEnd('\r');
@@ -1623,9 +1654,9 @@ namespace KKLLMNPC
             {
                 string preview = rawResponse.Length > 500 ? rawResponse.Substring(0, 500) + "..." : rawResponse;
                 Logger.LogWarning("LLM raw response (empty content): " + preview);
-                // Reasoning-only stream: model emitted reasoning_content but no content.
+                // Reasoning-only stream: model emitted reasoning (any channel) but no content.
                 // Set retry flag so next turn appends a hint to the user message.
-                if (rawResponse.Contains("reasoning_content"))
+                if (ThinkLoopCore.HasReasoningChannel(rawResponse))
                 {
                     _emptyContentRetry = true;
                 }
@@ -1658,31 +1689,36 @@ namespace KKLLMNPC
             if (args == null)
             {
                 NotifyInvalidResponse();
+                // No action this turn (empty / prose / reasoning-only with no
+                // recoverable act) — count it for the stuck-loop escalation.
+                _noActionStreak++;
                 // The model failed to produce a valid act call. Show it the failure:
                 // empty reply, prose instead of JSON, or JSON that doesn't parse.
                 // The error is injected back into the NEXT perception as 'model_error'
                 // so it corrects the format instead of repeating it.
                 if (!string.IsNullOrEmpty(content) && _lastReplyWasPromotedReasoning)
                 {
-                    // The whole reply was reasoning-channel text (harvested): speaking it
-                    // broadcast thought blocks into chat. This fallback is for PLAIN-TEXT
-                    // voices; a reasoning-only reply gets a format nudge instead.
+                    // The whole reply was reasoning-channel text (harvested).
+                    // Record it as the last thought (so the next perception carries
+                    // it) but do NOT broadcast the thought blocks as speech.
                     _lastThought = content.Length > 80 ? content.Substring(0, 80) : content;
+                    _lastAction = "none";
                     SetModelError("Your reply was hidden reasoning with no answer. Reply with ONLY the compact act JSON ({\"progress\":\"...\",\"action\":\"...\",...}) — no thinking out loud.");
                     PushHistory("eval", "reasoning-only reply");
                     return;
                 }
                 if (!string.IsNullOrEmpty(content))
                 {
+                    // Prose instead of the act JSON: record it as the last thought
+                    // (the next perception carries it) but do NOT say it — the
+                    // model must answer with the act JSON, not ramble.
                     _lastThought = content.Length > 80 ? content.Substring(0, 80) : content;
-                    _lastAction = "say";
-                    // Still say the line so the NPC isn't inert, but flag the formatting.
+                    _lastAction = "none";
                     string hint = IsSmallModel
                         ? "You replied with PLAIN TEXT. Reply with ONLY a JSON object. Example: {\"progress\":\"done\",\"why\":\"I see a bed\",\"thought\":\"go to bed\",\"action\":\"go_to\",\"name\":\"bed\"}. No words outside the JSON."
                         : "You replied with PLAIN TEXT, not a structured act call. REPLY WITH ONLY ONE compact JSON object: {\"progress\":\"done|blocked|ongoing|changed\",\"why\":\"<1 short clause>\",\"thought\":\"<goal in <10 words>\",\"action\":\"<tool>\",...tool args...}. No prose, no markdown, no explanation around it. Your last text: " + (content.Length > 120 ? content.Substring(0, 120) + "..." : content);
                     SetModelError(hint);
-                    Logger.LogInfo("LLM (plain text -> say): " + content);
-                    try { ToolSay(new TextArgs(content)); } catch (Exception e) { Logger.LogWarning("say fallback: " + e.Message); }
+                    Logger.LogInfo("LLM (plain text, no act): " + content);
                 }
                 else
                 {
@@ -1705,6 +1741,8 @@ namespace KKLLMNPC
             // The model produced a valid structured act — clear any outstanding error feedback.
             _modelError = null;
             _emptyReplies = 0;  // valid response — reset empty streak
+            _noActionStreak = 0;  // a real action arrived — the stuck-loop counter resets
+            _noActionNudgeShown = false;
             NotifyValidActJson();
             // Even a structured act can use an invalid tool; that's flagged in ExecuteStep.
 
@@ -1913,7 +1951,7 @@ namespace KKLLMNPC
                              : null;
                     }
                     // Single action like {"walk": {"speed":1}} — treat first known key as action.
-                    foreach (var k in new[] { "go_to", "walk", "follow", "walk_ray", "survey", "stop", "look", "jump", "exit_station", "crouch", "move_to", "interact", "grab", "drop", "whisper", "throw", "say", "emote", "status", "radar", "report_issue" })
+                    foreach (var k in ImplicitActionWords)
                         if (parsed.ContainsKey(k))
                         {
                             var inner = new Dictionary<string, object> { ["action"] = k, ["thought"] = "implicit" };
@@ -2393,8 +2431,7 @@ namespace KKLLMNPC
             if (string.IsNullOrEmpty(text)) return null;
             string lower = text.ToLowerInvariant();
             // Try each known tool and see if it appears in the text with args.
-            string[] tools = new[] { "go_to", "walk", "follow", "walk_ray", "survey", "interact", "move_to", "look_around", "look", "remember", "say", "jump", "exit_station", "crouch", "grab", "drop", "throw", "stop", "status", "report_issue", "radar", "none" };
-            foreach (var tool in tools)
+            foreach (var tool in SalvageToolWords)
             {
                 // Look for "tool(args...)" pattern.
                 int idx = lower.IndexOf(tool + "(");

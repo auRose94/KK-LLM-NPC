@@ -51,6 +51,7 @@ namespace KKLLMNPC
         internal ConfigEntry<bool> _cfgVision;
         internal ConfigEntry<int> _cfgVisionEvery;
         internal ConfigEntry<string> _cfgVisionPrompt;
+        internal ConfigEntry<bool> _cfgVisionGrounded;
         internal ConfigEntry<string> _cfgVisionPromptFile;
         internal ConfigEntry<bool> _cfgVisionDebug;
         internal ConfigEntry<string> _cfgVisModel;
@@ -346,6 +347,12 @@ namespace KKLLMNPC
         // Retry flag: set when LLM returns empty content (reasoning-only stream).
         // Next turn appends a hint to the user message so the model replies with content.
         internal bool _emptyContentRetry;
+
+        // Stuck-loop tracking: consecutive turns with no action (empty / prose /
+        // reasoning-only reply with no recoverable act). Once this reaches the
+        // threshold, the next request gets a "must act now" directive.
+        internal int _noActionStreak;
+        internal bool _noActionNudgeShown;
 
         // Reagent / belly awareness.
         private readonly Queue<string> _reagentEvents = new Queue<string>();
@@ -806,6 +813,7 @@ namespace KKLLMNPC
             _cfgVisionEvery = plugin._cfgVisionEvery;
             _cfgVisionPrompt = plugin._cfgVisionPrompt;
             _cfgVisionPromptFile = plugin._cfgVisionPromptFile;
+            _cfgVisionGrounded = plugin._cfgVisionGrounded;
             _cfgVisionDebug = plugin._cfgVisionDebug;
             _cfgVisModel = plugin._cfgVisModel;
             _cfgVisEndpoint = plugin._cfgVisEndpoint;
@@ -1285,6 +1293,8 @@ namespace KKLLMNPC
             _sleepUntilTime = 0f;
             _pendingSayNudge = false;
             _emptyContentRetry = false;
+            _noActionStreak = 0;
+            _noActionNudgeShown = false;
             _lastSays.Clear();
             ResetCarrySense();
             ResetHoldSense();
