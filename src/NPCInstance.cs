@@ -322,6 +322,10 @@ namespace KKLLMNPC
         // Rolling list of last 3 say texts for similarity-based repeat detection.
         private readonly Queue<string> _lastSays = new Queue<string>();
         private const int MaxLastSays = 3;
+        // Utterance stamps for the [Speech] rolling-minute budget (2026-12-14
+        // QoL): ToolSay consults SpeechBudgetCore before actually speaking.
+        // Deliberately NOT cleared by ResetMind — a rate limit, not identity.
+        private readonly List<float> _sayStamps = new List<float>();
 
         // Timestamped chat entries: (speaker, text, timeSeen). Feeds ChatLogJson()
         // with age info and ack tracking.

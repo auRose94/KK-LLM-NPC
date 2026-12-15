@@ -25,10 +25,21 @@ namespace KKLLMNPC
         }
 
         // Levenshtein edit distance.
+        //
+        // Quadratic-cost guard: the matrix below is O(n*m) ints — a
+        // pathological model output (tens of KB; MaxTokens goes to 18096)
+        // would OOM or stall the decision thread for minutes. Inputs over
+        // the cap are treated as "as different as their lengths say"; the
+        // exact-match check and Jaccard (linear) still cover the
+        // identical/near-identical cases that suppression cares about.
+        private const int MaxLevChars = 4096;
+
         internal static int LevenshteinDistance(string a, string b)
         {
             if (string.IsNullOrEmpty(a)) return b == null ? 0 : b.Length;
             if (string.IsNullOrEmpty(b)) return a.Length;
+            if (a.Length > MaxLevChars || b.Length > MaxLevChars)
+                return Math.Max(a.Length, b.Length) + 1;
             int n = a.Length, m = b.Length;
             var d = new int[n + 1, m + 1];
             for (int i = 0; i <= n; i++) d[i, 0] = i;
@@ -51,6 +62,11 @@ namespace KKLLMNPC
         {
             if (string.IsNullOrEmpty(a) && string.IsNullOrEmpty(b)) return 1.0;
             if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0.0;
+            // Same quadratic-cost guard as LevenshteinDistance: over the cap,
+            // answer from equality alone (case-insensitive, matching the
+            // lowercased comparison below) instead of building the matrix.
+            if (a.Length > MaxLevChars || b.Length > MaxLevChars)
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase) ? 1.0 : 0.0;
             int dist = LevenshteinDistance(a.ToLowerInvariant(), b.ToLowerInvariant());
             int maxLen = Math.Max(a.Length, b.Length);
             return maxLen > 0 ? 1.0 - (double)dist / maxLen : 1.0;

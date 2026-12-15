@@ -36,6 +36,10 @@ namespace KKLLMNPC
                 _worldEvents.Enqueue(ev);
                 while (_worldEvents.Count > MaxWorldEvents) _worldEvents.Dequeue();
             }
+            // "What just happened" digest (2026-12-14 QoL): every event that
+            // reaches an agent is recorded for the WebUI timeline panel — the
+            // playtest post-mortem answer to log archaeology.
+            try { TimelineCore.RecordEvent(Time.unscaledTime, MyName(), ev); } catch (Exception) { }
             WakeFromSleep(); // grabbed/thrown/danger ends `sleep <secs>` early
         }
 

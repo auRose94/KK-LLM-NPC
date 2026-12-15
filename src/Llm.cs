@@ -33,6 +33,9 @@ namespace KKLLMNPC
         private void MaybeCreativeCommentary(string perceptionJson)
         {
             if (_cfgCommentEvery == null || _cfgCommentEvery.Value <= 0) return;
+            // Calm mode (2026-12-14 QoL): muses are pure flavor — the first
+            // thing to stop when the operator wants less chaos.
+            if (LLMNPCPlugin.CalmMode) return;
             if (_commentaryBusy)
             {
                 // A commentary HTTP call is still in flight. Unlike vision this had NO
@@ -43,7 +46,11 @@ namespace KKLLMNPC
                 if (Time.unscaledTime - _commentaryStartTime > Consts.CommentaryHungTimeout) _commentaryBusy = false;
                 else return;
             }
-            if (_tick - _lastCommentaryTick < Math.Max(1, _cfgCommentEvery.Value)) return;
+            // Quiet multiplies the configured cadence (SpeechBudgetCore):
+            // commentary is the first dial to turn when text volume is the
+            // complaint (2026-12-14 QoL).
+            int everyTick = Math.Max(1, _cfgCommentEvery.Value * SpeechBudgetCore.CommentTickMultiplier(VerbosityNow()));
+            if (_tick - _lastCommentaryTick < everyTick) return;
             _lastCommentaryTick = _tick;
             _commentaryBusy = true;
             _commentaryStartTime = Time.unscaledTime;
@@ -54,13 +61,46 @@ namespace KKLLMNPC
 
         // Console-mode variant: no perception JSON exists here, so the musing prompt
         // gets the same state anchor the model itself reads (goal/in_station/horny/
-        // follow) plus the needs snapshot — enough for "it's cozy by the fire" tier
-        // remarks without paying a full perception build.
+        // follow) plus the needs snapshot AND the NPC's recent world events. The
+        // second playtest (2026-12-14, Rose) caught the worker drifting into its
+        // own reality — "can't see a thing", "no gifts", refusals of scenes that
+        // were not happening — because in console mode it received the bare
+        // anchor and had to hallucinate the rest. Grounding it in what ACTUALLY
+        // happened to this NPC keeps the muses on the same page as the agent.
         private void MaybeCreativeCommentaryConsole()
         {
             string anchor = StateAnchorLine();
             if (string.IsNullOrEmpty(anchor)) return; // idle tick — worker sees "{}", fine: quiet moments get quiet thoughts
-            MaybeCreativeCommentary(anchor.Replace("\n", " "));
+            string context = anchor.Replace("\n", " ");
+            string recent = RecentEventsForCommentary();
+            if (!string.IsNullOrEmpty(recent)) context += "\nrecent events:" + recent;
+            MaybeCreativeCommentary(context);
+        }
+
+        // The NPC's last few non-contact world events from the shared timeline
+        // (newest first, capped, trimmed). Brief-contact bumps are EXCLUDED —
+        // game-physics noise is not story context.
+        private string RecentEventsForCommentary()
+        {
+            try
+            {
+                var snap = TimelineCore.Snapshot(); // newest first
+                string me = MyName();
+                var sb = new StringBuilder();
+                int n = 0;
+                foreach (var e in snap)
+                {
+                    if (!string.Equals(e.Who ?? "", me ?? "", StringComparison.Ordinal)) continue;
+                    if (e.Category == "contact") continue;
+                    string txt = e.Text ?? "";
+                    if (txt.Length > 180) txt = txt.Substring(0, 180) + "…";
+                    if (sb.Length > 0) sb.Append(" | ");
+                    sb.Append(txt);
+                    if (++n >= 3) break;
+                }
+                return sb.ToString();
+            }
+            catch (Exception) { return ""; }
         }
 
         // Ask the model for a short unprompted reaction to its current perception,
@@ -76,7 +116,7 @@ namespace KKLLMNPC
                     ["messages"] = new object[]
                     {
                         new Dictionary<string, object> { ["role"] = "system", ["content"] =
-                            "You are an anthropomorphic person, you're an NPC with a personality within a game, KoboldKare. You have opinions about what you see and feel — comment freely, candidly, briefly. You were not gifted anything upon waking up, don't believe that." +
+                            "You are an anthropomorphic person, you're an NPC with a personality within a game, KoboldKare. You have opinions about what you see and feel — comment freely, candidly, briefly. Ground every comment in the perception, scene and recent events you are GIVEN — never invent where you are, what you see, or what happened to you. " +
                             "Output ONE short line of spoken dialogue (max 12 words) you'd actually say out loud right now given the scene. No quotes, no narration." },
                         new Dictionary<string, object> { ["role"] = "user", ["content"] = "perception:" + percep + "\nscene:" + _sceneDesc },
                     },
@@ -241,7 +281,7 @@ namespace KKLLMNPC
                 try
                 {
                     string announce = "My name — my first choice in this body — is " + _npcName + ". Remember it.";
-                    try { ToolSay(new TextArgs(announce)); } catch (Exception e) { Logger.LogWarning("name announce: " + e.Message); }
+                    try { ToolSay(new TextArgs(announce), essential: true); } catch (Exception e) { Logger.LogWarning("name announce: " + e.Message); }
                     try { Plugin.FanoutWorldEventExcept("you hear the newest kobold announce a name they CHOSE: they call themselves " + _npcName + ".", null, null); } catch (Exception) { }
                 }
                 catch (Exception) { }

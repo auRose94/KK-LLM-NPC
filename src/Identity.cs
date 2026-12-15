@@ -162,7 +162,7 @@ namespace KKLLMNPC
             string broadcastMsg = "I'm going by " + newName + " now.";
             RunOnMainThreadAsync(() =>
             {
-                try { ToolSay(new TextArgs(broadcastMsg)); }
+                try { ToolSay(new TextArgs(broadcastMsg), essential: true); }
                 catch (Exception e) { Logger.LogWarning("rename: broadcast failed: " + e.Message); }
             });
 

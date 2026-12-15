@@ -47,6 +47,10 @@ namespace KKLLMNPC
             ModuleRegistry.Tool("feel", (n, p) => n.ToolFeel(p));
 
             ModuleRegistry.PhysicsTick((n, dt) => n.BodyControlTick(dt));
+            // The leaked-contact sweep lives in Body.cs (penetration state's home);
+            // it reconciles _pen/_dickIn entries the game dropped without an exit
+            // tick — the phantom-"stuck being penetrated" leak (2026-12-14).
+            ModuleRegistry.PhysicsTick((n, dt) => n.SweepStalePenetrations());
             ModuleRegistry.Perception((n, d) => n.BodyControlPerception(d));
         }
     }

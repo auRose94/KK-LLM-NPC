@@ -197,6 +197,15 @@ pointing back at any other endpoint is a one-line config change. Steam Proton ru
 it runs any local server (native python outside Proton, or Wine inside it); the mod
 adopts whatever answers its endpoint.
 
+The WebUI is **loopback-only and hardened** (2026-12-14): it refuses any request
+whose Host header isn't `127.0.0.1`/`localhost` (DNS-rebinding guard), every POST
+must carry the `X-KK-UI: 1` header (CSRF guard — the page sets it; a stray script
+on another website cannot), API-key values are masked in `/api/config` and never
+written to logs, and outbound HTTP refuses cross-origin redirects and scrubs your
+key from any error text a server echoes back. External tools that POST to the API
+need `-H 'X-KK-UI: 1'`; the adversarial tests live in the `websecurity` + `fuzz`
+suites.
+
 ## Config (per instance)
 
 Configuration is documented in full — every section, key, default and range — in
@@ -227,6 +236,14 @@ Configuration is documented in full — every section, key, default and range �
   game's magnetic auto-insert snaps into holes for a split second; only a
   contact that DWELLS carries sex semantics (events, hooks, perception) —
   brief snaps are logged as game-physics bumps, never as unwanted sex
+- **`[Speech]`** — the chattiness dial (`Verbosity = quiet|normal|chatty`): a
+  per-NPC rolling-minute speech budget plus the commentary cadence, so a fast
+  engine can't flood chat. Essentials always pass (announcements, victim
+  narration, replies to actual speech). **Calm mode** — `calm` in game chat or
+  the WebUI timeline panel's button — stops idle chatter/muses outright. The
+  WebUI gains a **timeline** tab: a running "what just happened" digest of
+  world events (swallows, sex, contacts) so post-playtest autopsies don't need
+  log archaeology
 - **`[OptionsMenu]`** — in-game options-menu integration: the game's own
   Options screen gains KKLLM category tabs (native sliders/dropdowns, live
   edits, same keys as the WebUI)

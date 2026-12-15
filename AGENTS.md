@@ -24,7 +24,7 @@ weaken those gates casually; see `docs/VORE.md` before touching that area.
 ## Commands
 
 ```bash
-./run_tests.sh                  # all 34 pure-C# suites + python linter selftest — THE gate (CI runs this)
+./run_tests.sh                  # all 38 pure-C# suites + python linter selftest — THE gate (CI runs this)
 ./run_tests.sh json swallow     # subset by suite name (exact or prefix)
 tools/lint_config.py            # lint the game's live cfg vs docs/CONFIG.md (--selftest, --strict)
 ./check_syntax.sh               # parse-only check, no game install needed
@@ -51,7 +51,7 @@ subset), which is exactly why the full build check exists.
 ## Repo map
 
 ```
-src/                 82 files; 28 of them declare `partial class NPCInstance`
+src/                 85 files; 28 of them declare `partial class NPCInstance`
   Main.cs            BepInEx plugin entry: config binding, instance lifecycle
   NPCInstance.cs     core per-NPC state; the rest of the class is split by subsystem:
   Llm.cs             decision loop, LLM query, tool extraction, plan chaining
@@ -168,9 +168,64 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
 
 ## Current state (2026-12-14)
 
+- **v1.16.0 (2026-12-14): the QoL trio — speech budget, world timeline,
+  calm mode** (committed; version bumped in `src/Main.cs`). Rose approved
+  all three proposed QoL features the same day. (1) **`[Speech]` chattiness
+  dial**: `Verbosity = quiet|normal|chatty` (default normal) +
+  `MaxUtterancesPerMinute` override (0 = follow preset); a per-NPC rolling-60s
+  utterance budget in `ToolSay` (`src/Chat.cs`, stamps in `_sayStamps` — NOT
+  reset by ResetMind; suppressed repeats/blocked lines never spend it).
+  Essentials bypass: `essential: true` at the name-announce + rename-broadcast
+  call sites, auto-essential via `Swallowed` (victim narration); a blocked
+  line returns the usual say-nudge. Commentary cadence gets
+  `SpeechBudgetCore.CommentTickMultiplier` (quiet = 3× rarer). Pure
+  `src/SpeechBudgetCore.cs` + `tests/test_speechbudget.cs`. (2) **World
+  timeline**: pure `src/TimelineCore.cs` (bounded 500, lock-guarded,
+  auto-categorized from the leading `[tag]`) records every `PushWorldEvent`
+  (`src/CarrySense.cs`) + the two brief-contact sites in `src/Body.cs`;
+  served at WebUI `GET /api/timeline` + a **timeline** panel (clear button +
+  the calm toggle live there). (3) **Calm mode**: `LLMNPCPlugin.CalmMode`
+  (runtime volatile static, deliberately NOT config); `calm [on|off|state]`
+  chat command (`Main.cs TryCalmCommandFromChat`, consumed like the vore
+  command) + WebUI button; while on, idle chatter (`Console.cs` gate) and
+  muses (`Llm.cs MaybeCreativeCommentary` gate) stop and every budget floors
+  at quiet. Pure `tests/test_timeline.cs`.
+  SAME DAY, the **adversarial hardening pass** (Rose: "unit tests trying to
+  break key systems … I don't want people to use other people's API keys
+  through unsanitized methods"): new pure `src/WebSecurityCore.cs` (Host-header
+  loopback validation = DNS-rebinding guard; secret-shaped key detection —
+  NARROW on purpose, `MaxTokens` is not a secret; redaction helpers;
+  memory-file traversal guard moved out of WebUI; `SameOrigin` redirect
+  vetting). Wired: WebUI refuses non-loopback Hosts + requires the `X-KK-UI: 1`
+  header on every POST (CSRF guard — cross-origin scripts can't set custom
+  headers without a preflight), masks ApiKey values in `GET /api/config`, never
+  logs/echoes secret values, refuses marker round-trips; `SafeHttp` disables
+  auto-redirect (follows same-origin hops manually, ≤3, hop ≠ retry) and
+  scrubs the sent key from every error/retry string. Fuzz-battery finds fixed:
+  `SpeechClean.IsMachineryLine(null)` NRE; `ChatSimilarity.LevenshteinDistance`
+  unbounded O(n×m) matrix (now capped at 4096 chars/side). Suites: `websecurity`
+  (77), `fuzz` (374, cross-core NO-THROW battery), `safehttp` +12 redirect/
+  redaction cases. 38 C# suites.
+  SAME DAY, Rose's **second playtest report** drove two more fixes: (a)
+  **phantom sex was a LEAK, not a grace gap** — the log showed 12 penetration
+  fires vs ZERO pull-out resolutions: the game drops some contacts WITHOUT
+  the exit tick (magnetic release, destroy, teleport), so `_pen`/`_dickIn`
+  entries leaked and perception stayed "being_penetrated" forever. New 1 Hz
+  `SweepStalePenetrations` (`src/Body.cs`, PhysicsTick) resolves entries
+  stale ≥ `ContactCore.StalePenAfterSec` (5 s) via pure
+  `ContactCore.ResolveStaleContact` (Active / Withdrew = full withdrawal mirroring
+  the live branch incl. ModHooks + vore labeling, / BriefContact = log +
+  timeline only); `TimelineCore` coalesces consecutive identical records into
+  a `Repeat` ×N counter (one session = 896 bumps). (b) **Commentary drift**:
+  the console-mode commentary worker saw only the state anchor, so it
+  hallucinated awake-time/gifts/dark-and-clammy musings contradicting the
+  controlling agent — grounding instruction added ("never invent") + its
+  prompt line "You were not gifted anything upon waking up" DELETED + the
+  worker now receives the NPC's last 3 real timeline events
+  (`Llm.cs RecentEventsForCommentary`). Release deferred pending Rose's test.
 - **v1.15.0 (2026-12-14): the calm-session pass — FSM scrapped, penetration
-  dwell grace, south-vore accident gate, commentary suppression** (uncommitted;
-  version bumped in `src/Main.cs`). Rose's Dec-14 playtest report (fast
+  dwell grace, south-vore accident gate, commentary suppression** (committed
+  4516eeb; version bumped in `src/Main.cs`). Rose's Dec-14 playtest report (fast
   inference engine, chaotic session) drove all four: (1) the v1.14.0 FSM is
   DELETED (`AgentStateMachine.cs`/`AgentStateMachineCore.cs`, `[AgentFSM]`,
   the `fsm` prompt extra, the `agentfsm` suite) — its timer rules spammed chat

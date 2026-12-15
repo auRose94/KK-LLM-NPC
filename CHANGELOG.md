@@ -5,6 +5,106 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.16.0] — 2026-12-14
+
+### Added (2026-12-14 — the QoL trio: speech budget, world timeline, calm mode)
+
+- **`[Speech]` — the chattiness dial.** A per-NPC rolling-minute utterance
+  budget (`Verbosity = quiet|normal|chatty`, default normal: ≤8/≤20/≤120 said
+  lines per 60s) plus the matching free-commentary cadence (quiet stretches it
+  3×). `MaxUtterancesPerMinute` overrides the preset. The budget counts what an
+  NPC actually SAYS — repeat-suppressed and budget-blocked lines never spend
+  it — and essentials bypass it entirely: name/death announcements
+  (`essential: true` call sites), swallowed-victim narration (auto-essential
+  via `Swallowed`), and trigger-driven replies. A budget-blocked line returns
+  the usual say-nudge so the model steers to actions. Pure arithmetic in
+  `SpeechBudgetCore` (suite `speechbudget`). Rose's field report on the fast
+  inference engine: "difficult to enjoy with all the text".
+- **World timeline — "what just happened".** `TimelineCore` (pure, bounded at
+  500 entries, lock-guarded) records every `PushWorldEvent` that reaches an
+  agent plus the brief-contact bumps that deliberately produce NO event,
+  categorized (`sex` / `vore` / `contact` / the event's own tag). Served at
+  `GET /api/timeline` and rendered in a new WebUI **timeline** tab (newest
+  first, wall-clock stamps, clear button) — the playtest post-mortem answer to
+  "why was Mugkin swallowed?" no longer requiring 1700 lines of log
+  archaeology.
+- **Calm mode.** The operator's instant "less chaos" switch: `calm` in game
+  chat (`calm on|off|state` too — consumed like the vore chat commands so the
+  agents never hear them) or the WebUI timeline-panel button. While on: idle
+  chatter and muses stop outright, every speech budget floors at the quiet
+  cap; essentials and trigger-driven replies still pass. Runtime state by
+  design — a momentary mood, not a config key.
+
+### Security (2026-12-14 — the adversarial hardening pass)
+
+Rose's ask: "unit tests trying to break key systems... I don't want people to
+use other people's API keys through unsanitized methods and functions while
+online." Recon found four live vectors; all four are closed, and new pure
+`WebSecurityCore` + two test batteries (`websecurity` 77, `fuzz` 374) plus
+12 new `safehttp` cases pin them:
+
+- **DNS rebinding → WebUI reads.** The listener binds 127.0.0.1 only, but a
+  rebinding page (evil.com resolving to loopback) is treated as SAME-ORIGIN by
+  the browser and could read every response — including the config list, which
+  serialized all three ApiKey values in cleartext. Now: every request is
+  refused unless its Host header is `127.0.0.1`/`localhost`
+  (`WebSecurityCore.IsLoopbackHost`), and secret-shaped config values are
+  MASKED in `GET /api/config` regardless.
+- **Blind CSRF → config writes.** A cross-origin form/no-cors POST could
+  silently point `LLM.Endpoint` at an attacker server — which would then
+  receive every conversation plus the Bearer key. Now: every POST must carry
+  the `X-KK-UI: 1` header (cross-origin scripts cannot set custom headers
+  without a preflight, and none is allowed). The page's own `post()` sets it;
+  external tools need `-H 'X-KK-UI: 1'`. Config writes of secret values are
+  also never logged or echoed back, and writing the redaction marker back
+  (the settings UI would round-trip it and ERASE the real key) is refused.
+- **Key echo → logs.** Server error bodies flow into `LogOutput.log` (and the
+  served bug-report log); a hostile endpoint can echo the Authorization
+  header back verbatim. `SafeHttp` now scrubs the key it sent from EVERY
+  error/retry string (`WebSecurityCore.RedactSecrets`) before reporting.
+- **Redirect pivot.** Auto-redirect would replay a keyed request's
+  Authorization header to whichever host the server names. `SafeHttp`
+  disables auto-redirect and follows hops manually, same-origin only
+  (`WebSecurityCore.SameOrigin`: scheme/host/port must all match; userinfo
+  tricks and protocol-relative redirects elsewhere are refused), capped at 3
+  hops, and a hop never consumes a retry.
+
+Bonus find from the fuzz battery: `SpeechClean.IsMachineryLine(null)` threw
+NRE (fixed), and `ChatSimilarity.LevenshteinDistance` allocated an unbounded
+O(n×m) matrix — two 70KB model outputs would have OOMed the game. Levenshtein
+now caps at 4096 chars per side (over-cap strings answer from equality;
+exact-match dedup + Jaccard still cover the suppression cases). The Json
+parser's existing depth cap (64) is verified by test, not assumed.
+
+### Fixed (2026-12-14 — Rose's second playtest: phantom sex + drifting commentary)
+
+- **Phantom sex: the leaked-contact sweep.** The grace window (v1.15.0) fixed
+  split-second snaps, but the session log showed 12 penetration fires and
+  ZERO pull-out resolutions: the game drops some contacts WITHOUT the promised
+  exit tick (magnetic attach releasing, penetrator destroyed/teleported), so
+  the `_pen`/`_dickIn` entries leaked and perception reported
+  "being_penetrated" forever — the agent stayed "stuck being penetrated" and
+  no withdrawal event ever fired. New 1 Hz `SweepStalePenetrations` (Body.cs,
+  registered via ModuleRegistry PhysicsTick) resolves every entry that has not
+  ticked for 5 s (`ContactCore.StalePenAfterSec`): a contact that dwelled
+  through the grace resolves as a full withdrawal (same log line, ModHooks
+  SexEnded, and withdraw event as the live pull-out branch, vore inserts
+  labeled as such), a never-graced snap resolves as a brief contact (log +
+  timeline only). The fate decision is pure (`ContactCore.ResolveStaleContact`,
+  +7 `contact` suite cases); the WebUI timeline coalesces consecutive
+  identical records into a ×N counter (one session produced 896 brief-contact
+  bumps — a stacking list would evict every real event from the bounded ring;
+  `Repeat` field + panel `×N` display).
+- **Commentary drift: the passive comment system no longer invents a world.**
+  The console-mode commentary worker saw only the state anchor (no scene, no
+  recent events), so it hallucinated "how long awake / it's dark and clammy /
+  no gifts" musings that contradicted the controlling agent, and its system
+  prompt literally seeded the gift complaint ("You were not gifted anything
+  upon waking up" — deleted). Now: a grounding instruction ("ground every
+  comment in the perception, scene and recent events you are GIVEN — never
+  invent"), and the worker receives the NPC's last 3 real timeline events
+  (non-contact, this-NPC) as "recent events" context.
+
 ## [1.15.0] — 2026-12-14
 
 ### Removed (2026-12-14 — the FSM is scrapped)

@@ -54,6 +54,47 @@ namespace KKLLMNPC
             return now - firstT >= graceSec;
         }
 
+        // ---- Leaked-contact reconciliation (2026-12-14, Rose's second playtest
+        // report: phantom sex events STILL happened) ----
+        //
+        // The game's PenetrationTech promises OnPenetrationTick every frame while
+        // a penetrator is inside — and an exit tick at depth 0 — but a magnetic
+        // attach releasing, a penetrator being destroyed, or a teleport drops the
+        // contact WITHOUT the exit tick. The _pen/_dickIn entry then leaks:
+        // perception keeps reporting "being_penetrated" forever and the agent
+        // stays "stuck being penetrated" with no withdrawal event ever pushed.
+        // Field evidence from the Dec-14 session: 12 penetration events fired,
+        // ZERO pull-out resolutions in the whole log.
+        //
+        // A per-instance sweep (Body.SweepStalePenetrations, 1 Hz) asks this pure
+        // function what a not-recently-ticked entry's fate is, and mirrors the
+        // LIVE pull-out branch exactly for each answer.
+        public const float StalePenAfterSec = 5f;
+
+        public enum PenFate
+        {
+            /// <summary>Still ticking — leave it alone.</summary>
+            Active,
+            /// <summary>It was real sex that ended silently: withdraw properly
+            /// (log, ModHooks SexEnded, the "[sex] … withdrew" world event).</summary>
+            Withdrew,
+            /// <summary>It never passed the dwell grace: a brief game-physics
+            /// contact (log + timeline only — the v1.15.0 bargain).</summary>
+            BriefContact,
+        }
+
+        // Resolve the fate of a penetration entry whose last tick is at `lastT`.
+        // `graceFired` is the entry's own latch; the dwell check re-runs against
+        // `lastT` (not `now`) so an entry that lived through the grace window but
+        // stopped ticking just before the latch flipped still resolves as real.
+        public static PenFate ResolveStaleContact(float firstT, float lastT, bool graceFired,
+            float now, float graceSec)
+        {
+            if (now - lastT <= StalePenAfterSec) return PenFate.Active;
+            if (graceFired || PenGracePassed(firstT, lastT, graceSec)) return PenFate.Withdrew;
+            return PenFate.BriefContact;
+        }
+
         // The touch phrase. Inputs are the body's live flags (main-thread reads in
         // Body.ContactText); the ORDER is the honesty:
         //   swallowed       — you are the meal inside someone;

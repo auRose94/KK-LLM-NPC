@@ -368,3 +368,10 @@ DumpDir =                ; folder holding the *.full.json dumps (empty = off)
 | Key | Default | Purpose |
 |-----|---------|---------|
 | `PenGraceSec` | `2` | How long a penetration must DWELL before it counts as sex (seconds, clamped 0–10; `0` = the old first-frame behavior). The game's magnetic auto-insert snaps a shaft into a hole for a split second when two bodies stand too close — imperfect controls, not an invitation. Inside the grace window a contact carries NO sex semantics: no `[sex]` world event, no ModHooks `SexStarted`/`SexEnded`, no stim source, and the touch/partner perception stays clean; withdrawing before the window is logged as a brief game-physics bump and nothing else happens. Sustained penetration fires everything once the window passes (exactly once per contact). The swallow system's vore-insert machinery is deliberate and unaffected. (2026-12-14, Rose's field report: split-second accidental insertions were reading as unwanted sex and flooding chat.) |
+
+## [Speech] — How chatty the NPCs are
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `Verbosity` | `normal` | The per-NPC speech preset: `quiet` (≤8 utterances per rolling minute, free commentary 3× rarer), `normal` (≤20/min), `chatty` (≤120/min — effectively uncapped; a fast engine simply talks as much as it wants). The budget counts what an NPC actually SAYS (chat + bubbles), not model tokens; repeat-suppressed and budget-blocked lines never spend it. Essentials always pass: name/death announcements, swallowed-victim narration, and trigger-driven replies (someone actually spoke to the NPC). Calm mode (the `calm` chat command or the WebUI timeline button) stops idle chatter and muses outright and floors every budget at quiet. Pure arithmetic in `SpeechBudgetCore` (test suite `speechbudget`). (2026-12-14, Rose's field report on a fast inference engine: "difficult to enjoy with all the text".) |
+| `MaxUtterancesPerMinute` | `0` | Explicit override for the preset's per-NPC rolling-minute cap (`0` = follow `Verbosity`: quiet 8 / normal 20 / chatty 120). Clamped 0–240; calm mode still floors it at the quiet cap. |

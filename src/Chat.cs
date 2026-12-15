@@ -465,10 +465,25 @@ namespace KKLLMNPC
             catch (Exception) { return null; }
         }
 
+        // The live [Speech] verbosity for this NPC (config → pure enum, lenient
+        // parse — garbage reads as the default "normal").
+        internal Verbosity VerbosityNow()
+        {
+            try
+            {
+                var cfg = LLMNPCPlugin.Alive(Plugin) ? Plugin._cfgSpeechVerbosity : null;
+                return SpeechBudgetCore.ParseVerbosity(cfg != null ? cfg.Value : "normal");
+            }
+            catch (Exception) { return Verbosity.Normal; }
+        }
+
         // Speech to the world, three ways at once: floating Chatter bubble above the
         // body, the game's real chat window (same Photon event the ChatPanel raises),
         // and a local echo so the player sees their own window too.
-        private object ToolSay(JsonObj p)
+        // `essential` bypasses the [Speech] budget (2026-12-14 QoL): name/death
+        // announcements and other safety-critical lines are flagged by their
+        // callers; swallowed-victim narration is auto-essential via Swallowed.
+        private object ToolSay(JsonObj p, bool essential = false)
         {
             // SWIFT-GONE gate: an absorbed/sold mind never speaks again — the say
             // is dropped quietly instead of the victim chatting from inside the
@@ -547,6 +562,25 @@ namespace KKLLMNPC
                         return new { ok = true, said = text, reason = "say_repeat", note = "you just said something very similar — say something different or take an action" };
                     }
                 }
+                // Speech budget (2026-12-14 QoL, Rose's field report "all the
+                // text"): a per-NPC rolling-minute cap so no engine speed can
+                // flood chat. Essentials bypass; calm mode floors the cap at
+                // quiet. Blocked lines never spend the budget — only actual
+                // speech is stamped (below).
+                bool ess = essential || Swallowed;
+                if (!ess)
+                {
+                    int configured = 0;
+                    try { var sc = LLMNPCPlugin.Alive(Plugin) ? Plugin._cfgSpeechMaxPerMin : null; if (sc != null) configured = sc.Value; } catch (Exception) { }
+                    int perMin = SpeechBudgetCore.ResolvePerMinute(configured, VerbosityNow(), LLMNPCPlugin.CalmMode);
+                    if (!SpeechBudgetCore.CanSpeak(_sayStamps, Time.unscaledTime, perMin))
+                    {
+                        Logger.LogInfo("[NPC] say suppressed (speech budget " + perMin + "/min): " + text);
+                        _pendingSayNudge = true;
+                        return new { ok = true, said = text, reason = "say_budget", note = "you've said a lot lately — the world's ears are full; take an ACTION instead (the budget refills every minute)" };
+                    }
+                }
+                SpeechBudgetCore.NoteUtterance(_sayStamps, Time.unscaledTime);
                 // Not a repeat — add to rolling list.
                 _lastSays.Enqueue(text);
                 while (_lastSays.Count > MaxLastSays) _lastSays.Dequeue();

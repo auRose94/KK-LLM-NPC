@@ -138,6 +138,27 @@ internal static class TestContact
         True(ContactCore.PenGracePassed(0f, 10.2f, 2f), "unknown firstT treated as passed");
         True(ContactCore.PenGracePassed(-1e9f, 10.2f, 2f), "sentinel firstT treated as passed");
 
+        // ---- the leaked-contact sweep (2026-12-14, Rose's second playtest
+        // report): the game drops some contacts WITHOUT the exit tick, so the
+        // entry leaks and the agent stays "stuck being penetrated". The sweep
+        // resolves stale entries through this pure function and mirrors the
+        // live pull-out branch for each fate. ----
+        float stale = ContactCore.StalePenAfterSec;
+        True(ContactCore.ResolveStaleContact(100f, 100f + stale - 0.1f, false, 100f + stale - 0.05f, 2f) == ContactCore.PenFate.Active,
+            "recent tick — Active (leave it alone)");
+        True(ContactCore.ResolveStaleContact(100f, 100f, false, 100f + stale + 0.1f, 2f) == ContactCore.PenFate.BriefContact,
+            "stale, never passed grace — BriefContact (log only, no sex semantics)");
+        True(ContactCore.ResolveStaleContact(100f, 100f, true, 100f + stale + 0.1f, 2f) == ContactCore.PenFate.Withdrew,
+            "stale, grace FIRED — Withdrew (full withdrawal: hook + event)");
+        True(ContactCore.ResolveStaleContact(100f, 100f + 3f, false, 100f + 3f + stale + 0.1f, 2f) == ContactCore.PenFate.Withdrew,
+            "stale, dwelled past grace but the latch never flipped — Withdrew (re-checks dwell at lastT)");
+        True(ContactCore.ResolveStaleContact(100f, 100f + 0.2f, false, 100f + 0.2f + stale + 0.1f, 2f) == ContactCore.PenFate.BriefContact,
+            "stale 0.2s dwell under a 2s grace — BriefContact");
+        True(ContactCore.ResolveStaleContact(100f, 100f, false, 100f + stale + 0.1f, 0f) == ContactCore.PenFate.Withdrew,
+            "grace disabled (0) — any stale contact resolves as Withdrew (old behavior)");
+        True(ContactCore.ResolveStaleContact(0f, 100f, false, 100f + stale + 0.1f, 2f) == ContactCore.PenFate.Withdrew,
+            "unknown firstT — Withdrew (never stalls, same bargain as PenGracePassed)");
+
         if (_failed == 0) Console.WriteLine("test_contact: all OK");
         else Console.WriteLine("test_contact: " + _failed + " failure(s)");
         Environment.Exit(_failed);

@@ -41,6 +41,8 @@ namespace KKLLMNPC
         // Reasoning models narrate their own output format — none of that is speech.
         public static bool IsMachineryLine(string line)
         {
+            // null/empty is "nothing spoken" — machinery, never a crash (fuzz-found).
+            if (string.IsNullOrEmpty(line)) return true;
             string l = line.Trim();
             if (l.Length == 0) return true;
             string low = l.ToLowerInvariant();

@@ -79,6 +79,13 @@ namespace KKLLMNPC
         // are permanent for the same request and fail fast — retrying them just
         // burns seconds of the decision thread and hammers the server.
         //
+        // Redirects are followed MANUALLY and same-origin only (AllowAutoRedirect
+        // is off): auto-redirect would replay this request's Authorization header
+        // to whichever host the server names. Cross-origin hops are refused and
+        // reported. Every error/retry string is passed through RedactSecrets with
+        // the key we sent — a hostile endpoint that echoes the Authorization
+        // header back in an error body must not get it into LogOutput.log.
+        //
         // onRetry  — called before each retry (delay is already applied)
         // onError  — called once with the final failure, including any response body
         public static string Post(string url, string body, string apiKey = null,
@@ -90,19 +97,23 @@ namespace KKLLMNPC
             {
                 byte[] bytes = Encoding.UTF8.GetBytes(body);
                 string lastError = null;
+                string curUrl = url;
+                int redirects = 0;
+                int attempt = 0;
 
-                for (int attempt = 0; attempt < retries; attempt++)
+                while (attempt < retries)
                 {
                     if (attempt > 0)
                     {
                         int delay = BackoffMs(attempt);
-                        onRetry?.Invoke("attempt " + (attempt + 1) + "/" + retries + " in " + delay + "ms: " + lastError);
+                        onRetry?.Invoke(Redact("attempt " + (attempt + 1) + "/" + retries + " in " + delay + "ms: " + lastError, apiKey));
                         Thread.Sleep(delay);
                     }
+                    attempt++;
 
                     // HttpWebRequest is not IDisposable on this profile — Abort() in a
                     // finally is the documented way to release the connection.
-                    var req = CreateRequest(url, "POST", apiKey, timeout ?? DefaultTimeout);
+                    var req = CreateRequest(curUrl, "POST", apiKey, timeout ?? DefaultTimeout);
                     try
                     {
                         req.ContentLength = bytes.Length;
@@ -114,7 +125,20 @@ namespace KKLLMNPC
                             int status = (int)resp.StatusCode;
                             if (status != 200)
                             {
-                                lastError = "HTTP " + status + " " + Ascii(resp.StatusDescription) + ErrorDetail(resp);
+                                if (status >= 300 && status < 400)
+                                {
+                                    string next = RedirectTarget(curUrl, resp);
+                                    if (next == null || ++redirects > MaxRedirects)
+                                    {
+                                        lastError = Redact("HTTP " + status + " redirect refused (cross-origin, missing Location, or too many hops)", apiKey);
+                                        onError?.Invoke(lastError);
+                                        return null;
+                                    }
+                                    curUrl = next;
+                                    attempt--; // a redirect hop must not consume a retry attempt
+                                    continue;
+                                }
+                                lastError = Redact("HTTP " + status + " " + Ascii(resp.StatusDescription) + ErrorDetail(resp), apiKey);
                                 if (!IsRetryableStatus(status)) { onError?.Invoke(lastError); return null; }
                                 continue;
                             }
@@ -124,12 +148,12 @@ namespace KKLLMNPC
                     }
                     catch (WebException ex)
                     {
-                        lastError = DescribeWebException(ex);
+                        lastError = Redact(DescribeWebException(ex), apiKey);
                         if (!IsRetryableWebException(ex)) { onError?.Invoke(lastError); return null; }
                     }
                     catch (Exception ex)
                     {
-                        lastError = ex.GetType().Name + ": " + ex.Message;
+                        lastError = Redact(ex.GetType().Name + ": " + ex.Message, apiKey);
                     }
                     finally { try { req.Abort(); } catch (Exception) { } }
                 }
@@ -146,17 +170,21 @@ namespace KKLLMNPC
             Action<string> onError = null)
         {
             string lastError = null;
+            string curUrl = url;
+            int redirects = 0;
+            int attempt = 0;
 
-            for (int attempt = 0; attempt < retries; attempt++)
+            while (attempt < retries)
             {
                 if (attempt > 0)
                 {
                     int delay = BackoffMs(attempt);
-                    onRetry?.Invoke("attempt " + (attempt + 1) + "/" + retries + " in " + delay + "ms: " + lastError);
+                    onRetry?.Invoke(Redact("attempt " + (attempt + 1) + "/" + retries + " in " + delay + "ms: " + lastError, apiKey));
                     Thread.Sleep(delay);
                 }
+                attempt++;
 
-                var req = CreateRequest(url, "GET", apiKey, timeout ?? TimeSpan.FromSeconds(5));
+                var req = CreateRequest(curUrl, "GET", apiKey, timeout ?? TimeSpan.FromSeconds(5));
                 try
                 {
                     using (var resp = (HttpWebResponse)req.GetResponse())
@@ -164,7 +192,20 @@ namespace KKLLMNPC
                         int status = (int)resp.StatusCode;
                         if (status != 200)
                         {
-                            lastError = "HTTP " + status + " " + Ascii(resp.StatusDescription) + ErrorDetail(resp);
+                            if (status >= 300 && status < 400)
+                            {
+                                string next = RedirectTarget(curUrl, resp);
+                                if (next == null || ++redirects > MaxRedirects)
+                                {
+                                    lastError = Redact("HTTP " + status + " redirect refused (cross-origin, missing Location, or too many hops)", apiKey);
+                                    onError?.Invoke(lastError);
+                                    return null;
+                                }
+                                curUrl = next;
+                                attempt--; // a redirect hop must not consume a retry attempt
+                                continue;
+                            }
+                            lastError = Redact("HTTP " + status + " " + Ascii(resp.StatusDescription) + ErrorDetail(resp), apiKey);
                             if (!IsRetryableStatus(status)) { onError?.Invoke(lastError); return null; }
                             continue;
                         }
@@ -174,18 +215,40 @@ namespace KKLLMNPC
                 }
                 catch (WebException ex)
                 {
-                    lastError = DescribeWebException(ex);
+                    lastError = Redact(DescribeWebException(ex), apiKey);
                     if (!IsRetryableWebException(ex)) { onError?.Invoke(lastError); return null; }
                 }
                 catch (Exception ex)
                 {
-                    lastError = ex.GetType().Name + ": " + ex.Message;
+                    lastError = Redact(ex.GetType().Name + ": " + ex.Message, apiKey);
                 }
                 finally { try { req.Abort(); } catch (Exception) { } }
             }
 
             onError?.Invoke(lastError ?? "request failed");
             return null;
+        }
+
+        // Redirect policy: follow at most this many same-origin hops per call.
+        private const int MaxRedirects = 3;
+
+        // The redirect target for a 3xx reply, or null when the hop must be
+        // refused (missing Location, or not same-origin — see WebSecurityCore).
+        private static string RedirectTarget(string curUrl, HttpWebResponse resp)
+        {
+            try
+            {
+                string loc = resp.Headers["Location"];
+                if (string.IsNullOrEmpty(loc)) return null;
+                return WebSecurityCore.SameOrigin(curUrl, loc);
+            }
+            catch (Exception) { return null; }
+        }
+
+        // Scrub the key we sent out of anything that is about to be logged.
+        private static string Redact(string s, string apiKey)
+        {
+            return WebSecurityCore.RedactSecrets(s, apiKey);
         }
 
         private static int BackoffMs(int attempt)
@@ -292,6 +355,9 @@ namespace KKLLMNPC
             req.ContentType = "application/json";
             req.Timeout = (int)timeout.TotalMilliseconds;
             req.ReadWriteTimeout = (int)timeout.TotalMilliseconds;
+            // Manual redirect handling (see RedirectTarget): auto-redirect would
+            // replay the Authorization header to any host the server names.
+            req.AllowAutoRedirect = false;
             if (!string.IsNullOrEmpty(apiKey))
                 req.Headers["Authorization"] = "Bearer " + apiKey;
             return req;

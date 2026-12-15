@@ -21,7 +21,7 @@ using Photon.Realtime;
 
 namespace KKLLMNPC
 {
-    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.15.0")]
+    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.16.0")]
     public partial class LLMNPCPlugin : BaseUnityPlugin, Photon.Realtime.IOnEventCallback
     {
         // Expose logger for NPCInstance (BaseUnityPlugin.Logger is protected).
@@ -32,6 +32,14 @@ namespace KKLLMNPC
         // Live NPCInstance count, refreshed with the reconcile loop — the replica
         // watchers scale on it (instance N loads only when a Nth agent exists).
         internal static volatile int LiveAgentCount;
+
+        // Calm mode (2026-12-14 QoL, Rose's field report): the operator's "make it
+        // less chaotic" switch — idle chatter and muses stop on the spot and the
+        // speech budget tightens to the quiet floor. Essentials (name/death
+        // announcements, swallowed-victim narration, trigger-driven replies) still
+        // pass. Toggled by the 'calm' chat command or the WebUI button; runtime
+        // state, deliberately not a config key (it's a momentary mood, not a setting).
+        internal static volatile bool CalmMode;
 
         // Unity's overloaded == reports a DESTROYED component as null. This plugin
         // component IS destroyed — the game kills BepInEx_Manager at t=0 (canary-
@@ -141,6 +149,9 @@ namespace KKLLMNPC
         internal ConfigEntry<string> _cfgSceneDumpDir;
         // [Sex] — contact semantics (the penetration dwell grace, 2026-12-14).
         internal ConfigEntry<float> _cfgPenGrace;
+        // [Speech] — the chattiness dial (2026-12-14 QoL): per-NPC utterance budget + commentary cadence.
+        internal ConfigEntry<string> _cfgSpeechVerbosity;
+        internal ConfigEntry<int> _cfgSpeechMaxPerMin;
         internal ConfigEntry<int> _cfgMaxNPCs;
         internal ConfigEntry<bool> _cfgSpawnMissing;
         internal ConfigEntry<bool> _cfgRadarEnabled;
@@ -693,6 +704,11 @@ namespace KKLLMNPC
             _cfgPenGrace = Config.Bind("Sex", "PenGraceSec", 2f,
                 "How long a penetration must DWELL before it counts as sex (seconds, clamped 0-10; 0 = the old first-frame behavior). The game's magnetic auto-insert snaps a shaft into a hole for a split second when bodies stand too close — imperfect controls, not an invitation. Inside the grace window a contact carries NO sex semantics: no [sex] world event, no ModHooks SexStarted/Ended, no stim source, and the touch/partner perception stays clean. Withdraw before the window and it is logged as a brief game-physics bump — nothing else happens. Sustained penetration fires everything once the window passes. The swallow system's vore-insert machinery is deliberate and unaffected. (2026-12-14, Rose's field report: split-second accidental insertions were reading as unwanted sex and flooding chat with explicit roleplay or refusals.)");
 
+            _cfgSpeechVerbosity = Config.Bind("Speech", "Verbosity", "normal",
+                "How chatty the NPCs are — the per-NPC speech preset (quiet/normal/chatty). The budget counts what an NPC actually SAYS (chat + bubbles) per rolling minute: quiet ≤8 (a line every ~7s, commentary 3x rarer), normal ≤20, chatty ≤120 (effectively uncapped — a fast engine simply talks as much as it wants). Suppressed repeats and budget-blocked lines never spend the budget. Essentials always pass: name/death announcements, swallowed-victim narration, and trigger-driven replies (someone actually spoke to it). Calm mode ('calm' in chat / the WebUI button) stops idle chatter and muses outright and floors every budget at quiet. (2026-12-14, Rose's field report on a fast inference engine: 'difficult to enjoy with all the text'.)");
+            _cfgSpeechMaxPerMin = Config.Bind("Speech", "MaxUtterancesPerMinute", 0,
+                "Explicit override for the [Speech] Verbosity preset's per-NPC rolling-minute utterance cap (0 = follow the preset: quiet 8 / normal 20 / chatty 120). Clamped 0-240.");
+
             _cfgRecordData = Config.Bind("DataRecord", "Enabled", false,
                 "Record every LLM round-trip — the exact messages the model saw (system prompts deduped by reference), any tools vocabulary, the response (content + tool_calls), salvage marks and wall-time — to BepInEx/config/kkllmnpc_turns.jsonl. First-person frame images are materialized ONCE per unique frame (content-hash deduped) to BepInEx/config/kkllmnpc_turns_media/ and referenced by name in the turn records, so a vision-capable fine-tune can train on what the NPC actually saw. Modes: console/act/name/vision. This is fine-tuning/eval fuel: run a few playtests with it on, then train on your own sessions. All content stays on this machine; off by default.");
             _cfgRecordMaxMb = Config.Bind("DataRecord", "MaxMb", 400,
@@ -743,6 +759,7 @@ namespace KKLLMNPC
             _cfgCamForward.Value = Mathf.Clamp(_cfgCamForward.Value, -2f, 5f);
             _cfgCommentTemp.Value = Mathf.Clamp(_cfgCommentTemp.Value, 0f, 2f);
             _cfgPenGrace.Value = Mathf.Clamp(_cfgPenGrace.Value, 0f, 10f);
+            _cfgSpeechMaxPerMin.Value = Mathf.Clamp(_cfgSpeechMaxPerMin.Value, 0, 240);
             _cfgAutoFindRange.Value = Mathf.Clamp(_cfgAutoFindRange.Value, 1f, 500f);
             _cfgPathCell.Value = Mathf.Clamp(_cfgPathCell.Value, Consts.MinPathCellSize, Consts.MaxPathCellSize);
             _cfgNavRadius.Value = Mathf.Clamp(_cfgNavRadius.Value, 0.5f, 3f);
@@ -1310,6 +1327,36 @@ namespace KKLLMNPC
                 + " — Page Up target, Page Down fate, INSERT a held looked-at person, END a mode; chat: vore arm <mouth|anal|pussy|dick|nipple|off> / vore fate <egg|bellyegg|grow|destroy|off> / vore cycle / vore state");
         }
 
+        // ---- the 'calm' chat command (2026-12-14 QoL) ----
+        // The always-works operator path (same philosophy as the vore chat
+        // commands): 'calm' toggles, 'calm on'/'calm off' set explicitly, 'calm
+        // state' queries. Consumed here so the agents never hear the control
+        // words — and "calm down, everyone" is conversation, NOT a command.
+        private bool TryCalmCommandFromChat(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return false;
+            string low = msg.Trim().ToLowerInvariant();
+            if (low != "calm" && !low.StartsWith("calm ", StringComparison.Ordinal)) return false;
+            string rest = low.Substring(4).Trim();
+            bool on;
+            if (rest.Length == 0) on = !CalmMode; // bare 'calm' toggles
+            else if (rest == "on") on = true;
+            else if (rest == "off") on = false;
+            else if (rest == "state" || rest == "?")
+            {
+                try { CheatsProcessor.AppendText("[KKLLMNPC] calm mode is " + (CalmMode ? "ON" : "OFF") + " — 'calm' toggles, 'calm on|off' sets\n"); } catch (Exception) { }
+                return true;
+            }
+            else return false; // 'calm down everyone' etc. — not a command word
+            CalmMode = on;
+            string line = on
+                ? "[KKLLMNPC] calm mode ON — idle chatter and muses paused, speech budget at the quiet floor; essentials still pass ('calm off' to resume)"
+                : "[KKLLMNPC] calm mode OFF — full chatter resumed";
+            try { CheatsProcessor.AppendText(line + "\n"); } catch (Exception) { }
+            try { Log.LogInfo("calm chat command: " + line); } catch (Exception) { }
+            return true;
+        }
+
         private bool TryVoreCommandFromChat(string msg)
         {
             if (string.IsNullOrEmpty(msg)) return false;
@@ -1596,6 +1643,9 @@ namespace KKLLMNPC
                     // vore operator controls ("vore arm anal", "vore fate", "vore …"):
                     // consumed like the abort words so agents never hear them
                     try { if (TryVoreCommandFromChat(msg)) return; } catch (Exception) { }
+                    // calm mode ('calm' / 'calm on|off|state') — consumed like the
+                    // vore controls so the agents never hear them
+                    try { if (TryCalmCommandFromChat(msg)) return; } catch (Exception) { }
                 }
 
                 lock (_instancesLock)

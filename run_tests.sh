@@ -110,7 +110,7 @@ run_headless_suites() {
   run_suite drunkcore   tests/test_drunkcore.cs -- src/DrunkCore.cs
   run_suite spectate    tests/test_spectate.cs -- src/SpectateLogic.cs src/L10nCore.cs src/Json.cs
   run_suite httpretry   tests/test_httpretry.cs -- src/HttpRetry.cs src/Json.cs
-  run_suite safehttp    tests/test_safehttp.cs -- src/SafeHttp.cs
+  run_suite safehttp    tests/test_safehttp.cs -- src/SafeHttp.cs src/WebSecurityCore.cs
   run_suite modelfamilies tests/test_modelfamilies.cs -- src/ModelFamilies.cs
   run_suite thinkloop tests/test_thinkloopcore.cs -- src/ThinkLoopCore.cs
   run_suite memory_compaction tests/test_memory_compaction.cs -- src/MemoryCompaction.cs src/TextUtil.cs
@@ -126,6 +126,10 @@ run_headless_suites() {
   run_suite l10n       tests/test_l10n.cs -- src/L10nCore.cs src/Json.cs
   run_suite promptresolve tests/test_promptresolve.cs -- src/PromptSource.cs
   run_suite speechclean tests/test_speechclean.cs -- src/SpeechClean.cs src/Json.cs
+  run_suite speechbudget tests/test_speechbudget.cs -- src/SpeechBudgetCore.cs
+  run_suite timeline   tests/test_timeline.cs -- src/TimelineCore.cs
+  run_suite websecurity tests/test_websecurity.cs -- src/WebSecurityCore.cs
+  run_suite fuzz       tests/test_fuzz.cs -- src/Json.cs src/ConsoleShell.cs src/ConsolePipe.cs src/Manual.cs src/Calc.cs src/DataRecord.cs src/ChatSimilarity.cs src/SpeechClean.cs
 }
 
 # Every *.cs in tests/ must be reachable from a run_suite line above, otherwise a

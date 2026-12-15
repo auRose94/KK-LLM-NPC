@@ -101,7 +101,11 @@ namespace KKLLMNPC
                         if (wasIn) _dickIn.Remove(listener);
                         if (wasIn && gone.graceFired) FireDickSexEvent(false, listener, hole);
                         else if (wasIn)
-                            Logger.LogInfo("brief contact: our dick snapped into " + hole + " and back out inside the grace window — game physics, not sex (no event, no hook)");
+                        {
+                            string bc = "brief contact: our dick snapped into " + hole + " and back out inside the grace window — game physics, not sex (no event, no hook)";
+                            Logger.LogInfo(bc);
+                            try { TimelineCore.RecordEvent(Time.unscaledTime, MyName(), bc); } catch (Exception) { }
+                        }
                     }
                 }
             }
@@ -1661,14 +1665,115 @@ namespace KKLLMNPC
                             // A split-second snap: the game's magnetic auto-insert found a
                             // hole for a moment and let go. Imperfect game controls — NOT
                             // sex, NOT unconsented sex: no event, no hook, no perception
-                            // change, just a quiet log line for the record.
-                            Logger.LogInfo("brief contact: " + whoPen + " (" + st.hole + ") snapped in and out within "
-                                + (now - st.firstT).ToString("0.0") + "s — under the [Sex] PenGraceSec window; game physics, not sex");
+                            // change, just a quiet line for the record + the timeline.
+                            string bc = "brief contact: " + whoPen + " (" + st.hole + ") snapped in and out within "
+                                + (now - st.firstT).ToString("0.0") + "s — under the [Sex] PenGraceSec window; game physics, not sex";
+                            Logger.LogInfo(bc);
+                            try { TimelineCore.RecordEvent(now, MyName(), bc); } catch (Exception) { }
                         }
                     }
                 }
             }
             catch (Exception) { }
+        }
+
+        // Periodic reconciliation of leaked penetration state (2026-12-14, Rose's
+        // second playtest report — phantom sex events STILL happening). The game
+        // promises per-frame ticks while inside plus an exit tick at depth 0, but
+        // a magnetic attach releasing, a penetrator destroyed or teleported drops
+        // the contact WITHOUT the exit tick: the _pen/_dickIn entries leak, the
+        // touch/partner perception keeps reporting "being_penetrated" forever, and
+        // the agent stays "stuck being penetrated" with no withdrawal event. The
+        // fate of each stale entry comes from pure ContactCore.ResolveStaleContact;
+        // resolved entries mirror the LIVE pull-out branches exactly (same logs,
+        // same hooks, same withdraw events), vore inserts included.
+        private float _lastPenSweepT;
+
+        internal void SweepStalePenetrations()
+        {
+            float now = Time.unscaledTime;
+            if (now - _lastPenSweepT < 1f) return; // 1 Hz is plenty — stale is 5s
+            _lastPenSweepT = now;
+            float grace = PenGraceSec();
+            try
+            {
+                // ---- the being-penetrated side (_pen) ----
+                List<KeyValuePair<object, PenState>> stalePen = null;
+                lock (_pen)
+                {
+                    foreach (var kv in _pen)
+                        if (ContactCore.ResolveStaleContact(kv.Value.firstT, kv.Value.lastT, kv.Value.graceFired, now, grace) != ContactCore.PenFate.Active)
+                            (stalePen ?? (stalePen = new List<KeyValuePair<object, PenState>>())).Add(kv);
+                    if (stalePen != null)
+                        foreach (var kv in stalePen) _pen.Remove(kv.Key);
+                }
+                if (stalePen != null)
+                {
+                    foreach (var kv in stalePen)
+                    {
+                        PenState st = kv.Value;
+                        bool vore = ContactCore.IsVoreInsertName(st.name);
+                        if (st.graceFired || ContactCore.PenGracePassed(st.firstT, st.lastT, grace))
+                        {
+                            Logger.LogInfo(st.name + " pulled out (stale sweep — the game dropped it without an exit tick)");
+                            if (!vore)
+                            {
+                                Kobold owner = null;
+                                string model = null;
+                                try
+                                {
+                                    if (st.src != null)
+                                    {
+                                        owner = st.src.GetComponentInParent<Kobold>();
+                                        if (st.src.gameObject != null) model = CleanName(st.src.gameObject.name);
+                                    }
+                                }
+                                catch (Exception) { }
+                                ModHooks.FireSexEnded(owner, owner != null ? owner.GetInstanceID() : 0,
+                                    _kobold, _kobold != null ? _kobold.GetInstanceID() : 0, st.hole, model);
+                            }
+                            PushWorldEvent(vore
+                                ? "[vore-pen] the vore insert (" + st.name + ") withdrew/lost grip — your " + st.hole + " settles closed again"
+                                : "[sex] " + st.name + " withdrew — that round is over; your body is yours again (say how it was, if you like)");
+                        }
+                        else
+                        {
+                            string bc = "brief contact: " + st.name + " (" + st.hole + ") vanished after "
+                                + (st.lastT - st.firstT).ToString("0.0")
+                                + "s — the game dropped it without an exit tick; game physics, not sex";
+                            Logger.LogInfo(bc);
+                            try { TimelineCore.RecordEvent(now, MyName(), bc); } catch (Exception) { }
+                        }
+                    }
+                }
+                // ---- the penetrating side (_dickIn) — same leak, same bargain ----
+                List<KeyValuePair<object, PenState>> staleDick = null;
+                lock (_dickIn)
+                {
+                    foreach (var kv in _dickIn)
+                        if (ContactCore.ResolveStaleContact(kv.Value.firstT, kv.Value.lastT, kv.Value.graceFired, now, grace) != ContactCore.PenFate.Active)
+                            (staleDick ?? (staleDick = new List<KeyValuePair<object, PenState>>())).Add(kv);
+                    if (staleDick != null)
+                        foreach (var kv in staleDick) _dickIn.Remove(kv.Key);
+                }
+                if (staleDick != null)
+                {
+                    foreach (var kv in staleDick)
+                    {
+                        PenState st = kv.Value;
+                        var listener = kv.Key as KKPenetratorListener;
+                        if (st.graceFired && listener != null) FireDickSexEvent(false, listener, st.hole);
+                        else
+                        {
+                            string bc = "brief contact: our dick snapped into " + st.hole
+                                + " and the game dropped it without an exit tick — game physics, not sex (no event, no hook)";
+                            Logger.LogInfo(bc);
+                            try { TimelineCore.RecordEvent(now, MyName(), bc); } catch (Exception) { }
+                        }
+                    }
+                }
+            }
+            catch (Exception e) { Logger.LogDebug("pen sweep: " + e.Message); }
         }
 
         // True when this penetrable target belongs to this body itself.

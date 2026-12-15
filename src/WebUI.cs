@@ -8,10 +8,12 @@
 //   GET  /api/instances JSON: EVERY per-kobold stat (genes/energy/position/pen state/
 //                       belly guests/skills/goal/endpoint/…), rebuilt main-thread ~1.5s
 //   GET  /api/reports   the AI bug-report log (text/plain tail, newest last)
+//   GET  /api/timeline  the world-event digest ("what just happened", newest first)
 //   GET  /api/config    every config entry (id, section, key, value, type, description)
 //   GET  /api/memories  saved memory files (per-body life records on disk)
 //   POST /api/config    {"id":"LittleTreats.SwallowDestination","value":"Anal"} — set + save
-//   POST /api/ops       {"action":"delete_memories_all"} | {"action":"delete_memory","file":"X.json"}
+//   POST /api/ops       {"action":"delete_memories_all"} | {"action":"delete_memory","file":"X.json"} |
+//                       {"action":"timeline_clear"} | {"action":"calm","on":true|false}
 //                       | {"action":"delete_maps"} | {"action":"reset_defaults"}
 //   POST /api/instance  {"name":"Kira","action":"say","text":"hi"} | {"action":"stop"|"start"}
 //
@@ -185,14 +187,46 @@ namespace KKLLMNPC
             HttpListenerResponse res = ctx.Response;
             try
             {
-                res.Headers["Access-Control-Allow-Origin"] = "http://127.0.0.1"; // same-origin anyway
+                res.Headers["Access-Control-Allow-Origin"] = "http://127.0.0.1"; // cross-origin READS were never allowed by design; the two gates below are the real defense
                 string path = req.Url != null ? req.Url.AbsolutePath ?? "/" : "/";
                 byte[] body;
                 string mime;
                 int status = 200;
                 bool isPost = !string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase);
+
+                // Security gate 1 — DNS-rebinding guard. The listener binds
+                // 127.0.0.1 only, but a rebinding page (evil.com resolving to
+                // loopback) would be treated as SAME-ORIGIN by the browser and
+                // could READ every response, including the config list. A
+                // rebinding request carries Host: evil.com — refuse anything
+                // that isn't the loopback names we actually bind.
+                string hostHdr = null;
+                try { hostHdr = req.Headers["Host"]; } catch (Exception) { }
+                if (!WebSecurityCore.IsLoopbackHost(hostHdr))
+                {
+                    RespondBytes(res, 403, "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"forbidden host header\"}"));
+                    return;
+                }
+
                 if (isPost)
                 {
+                    // Security gate 2 — CSRF guard. A cross-origin page CAN
+                    // blind-POST here (forms/no-cors fetches go out; only the
+                    // response is blocked) — and a silent POST to /api/config
+                    // could point the LLM endpoint at an attacker server,
+                    // which would then receive every conversation plus the
+                    // Bearer key. Custom headers require a CORS preflight,
+                    // and no preflight is allowed here, so requiring X-KK-UI
+                    // limits POSTs to our own page (or a deliberate curl -H).
+                    string uiHdr = null;
+                    try { uiHdr = req.Headers["X-KK-UI"]; } catch (Exception) { }
+                    if (uiHdr != "1")
+                    {
+                        RespondBytes(res, 403, "application/json; charset=utf-8",
+                            Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"POST requires the X-KK-UI: 1 header (CSRF guard)\"}"));
+                        return;
+                    }
                     // POST writes: settings / ops / per-instance commands. Each is
                     // individually try/caught and never game-breaking; ops that touch
                     // game objects marshal to the main thread.
@@ -266,9 +300,14 @@ namespace KKLLMNPC
                     body = Encoding.UTF8.GetBytes(ReportsText());
                     mime = "text/plain; charset=utf-8";
                 }
+                else if (path == "/api/timeline")
+                {
+                    body = Encoding.UTF8.GetBytes(TimelineJson());
+                    mime = "application/json; charset=utf-8";
+                }
                 else
                 {
-                    body = Encoding.UTF8.GetBytes("not found — / | /api/state | /api/instances | /api/config | /api/memories | /api/reports | /api/ollama");
+                    body = Encoding.UTF8.GetBytes("not found — / | /api/state | /api/instances | /api/config | /api/memories | /api/reports | /api/timeline | /api/ollama");
                     mime = "text/plain; charset=utf-8";
                     status = 404;
                 }
@@ -301,6 +340,21 @@ namespace KKLLMNPC
             catch (Exception) { return ""; }
         }
 
+        // Early-exit response writer for the security gates (before the main
+        // route table runs).
+        private static void RespondBytes(HttpListenerResponse res, int statusCode, string mime, byte[] body)
+        {
+            try
+            {
+                res.StatusCode = statusCode;
+                res.ContentType = mime;
+                res.Headers["Cache-Control"] = "no-store";
+                res.ContentLength64 = body.Length;
+                using (var s = res.OutputStream) s.Write(body, 0, body.Length);
+            }
+            catch (Exception) { try { res.Abort(); } catch (Exception) { } }
+        }
+
         // ------------------------------------------------------------------
         // POST handlers
         // ------------------------------------------------------------------
@@ -315,12 +369,24 @@ namespace KKLLMNPC
                 if (d == null || !d.ContainsKey("id")) return Fail("missing id");
                 string id = Convert.ToString(d["id"]);
                 string value = d.ContainsKey("value") ? Convert.ToString(d["value"]) : "";
+                // Secret-shaped keys (ApiKey & friends) are masked in the
+                // settings list — refuse the marker coming back, or a save
+                // would ERASE the real secret, and never log/echo the value.
+                bool sensitive = WebSecurityCore.IsSensitiveKey(id);
+                if (sensitive && WebSecurityCore.IsRedactionMarker(value))
+                    return Fail("refusing to write the redaction marker back — edit the value in the config file instead");
                 var entry = FindConfigEntry(id);
                 if (entry == null) return Fail("unknown config id '" + id + "'");
                 entry.SetSerializedValue(value);
                 try { Plugin.Config.Save(); } catch (Exception) { }
-                try { LLMNPCPlugin.Log.LogInfo("webui: config " + id + " -> '" + value + "'"); } catch (Exception) { }
-                return Ok(id + " = " + value);
+                try
+                {
+                    LLMNPCPlugin.Log.LogInfo(sensitive && value.Length > 0
+                        ? "webui: config " + id + " -> (value redacted)"
+                        : "webui: config " + id + " -> '" + value + "'");
+                }
+                catch (Exception) { }
+                return Ok(sensitive && value.Length > 0 ? id + " = " + WebSecurityCore.RedactionMarker : id + " = " + value);
             }
             catch (Exception e) { return Fail(e.Message); }
         }
@@ -370,12 +436,17 @@ namespace KKLLMNPC
                     try { v = f.GetValue(Plugin); } catch (Exception) { continue; }
                     var ce = v as ConfigEntryBase;
                     if (ce == null || ce.Definition == null) continue;
+                    string rowId = ce.Definition.Section + "." + ce.Definition.Key;
+                    string raw = ce.GetSerializedValue() ?? "";
                     rows.Add(new Dictionary<string, object>
                     {
-                        ["id"] = ce.Definition.Section + "." + ce.Definition.Key,
+                        ["id"] = rowId,
                         ["section"] = ce.Definition.Section,
                         ["key"] = ce.Definition.Key,
-                        ["value"] = ce.GetSerializedValue() ?? "",
+                        // Secret-shaped values (API keys) are NEVER serialized
+                        // over HTTP — any local process (or a rebinding page,
+                        // before the Host gate) would otherwise read them.
+                        ["value"] = WebSecurityCore.IsSensitiveKey(rowId) ? WebSecurityCore.MaskValue(raw) : raw,
                         ["type"] = ce.SettingType != null ? ce.SettingType.Name : "?",
                         ["desc"] = ce.Description != null ? (ce.Description.Description ?? "") : "",
                     });
@@ -418,18 +489,6 @@ namespace KKLLMNPC
             return Json.Write(files);
         }
 
-        // Filename guard for the delete-one op: only safe names, no traversal.
-        private static bool SafeFileName(string f)
-        {
-            if (string.IsNullOrEmpty(f)) return false;
-            if (f.IndexOf('/', StringComparison.Ordinal) >= 0 || f.IndexOf('\\', StringComparison.Ordinal) >= 0) return false;
-            if (f.IndexOf("..", StringComparison.Ordinal) >= 0) return false;
-            if (!f.EndsWith(".json", StringComparison.Ordinal)) return false;
-            foreach (char c in f)
-                if (!(char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.')) return false;
-            return true;
-        }
-
         private static string DoOp(string payload)
         {
             try
@@ -448,7 +507,7 @@ namespace KKLLMNPC
                     case "delete_memory":
                     {
                         string file = d.ContainsKey("file") ? Convert.ToString(d["file"]) : "";
-                        if (!SafeFileName(file)) return Fail("not a deletable memory file name");
+                        if (!WebSecurityCore.SafeMemoryFileName(file)) return Fail("not a deletable memory file name");
                         string dir = MemDir();
                         if (dir == null) return Fail("memory dir unavailable");
                         string path = Path.Combine(dir, file);
@@ -489,6 +548,24 @@ namespace KKLLMNPC
                         try { Plugin.Config.Save(); } catch (Exception) { }
                         try { LLMNPCPlugin.Log.LogWarning("webui op: reset " + n + " config entries to their defaults"); } catch (Exception) { }
                         return Ok("reset " + n + " settings to defaults (memory files untouched — use delete_memories_all for those)");
+                    }
+                    case "timeline_clear":
+                        TimelineCore.Clear();
+                        try { LLMNPCPlugin.Log.LogWarning("webui op: cleared the world timeline"); } catch (Exception) { }
+                        return Ok("timeline cleared");
+                    case "calm":
+                    {
+                        // No "on" field = toggle (the button's behavior).
+                        bool on;
+                        if (d.ContainsKey("on"))
+                        {
+                            object v = d["on"];
+                            on = v is bool ? (bool)v : string.Equals(Convert.ToString(v), "true", StringComparison.OrdinalIgnoreCase);
+                        }
+                        else on = !LLMNPCPlugin.CalmMode;
+                        LLMNPCPlugin.CalmMode = on;
+                        try { LLMNPCPlugin.Log.LogWarning("webui op: calm mode " + (on ? "ON" : "OFF")); } catch (Exception) { }
+                        return Ok("calm mode " + (on ? "ON" : "OFF"));
                     }
                     default:
                         return Fail("unknown action '" + action + "'");
@@ -778,9 +855,41 @@ namespace KKLLMNPC
                 ["main_idle_wall_s"] = (double)idle,
                 ["dll_poll"] = poll ?? "unavailable",
                 ["spectate"] = (object)spectate ?? "none",
+                ["calm"] = LLMNPCPlugin.CalmMode,
                 ["vore"] = new { enabled = voreOn, destination = voreDest, effect = voreEffect },
                 ["log"] = _ring.Tail(300),
                 ["instances"] = instances.ToArray(),
+            };
+            return Json.Write(root);
+        }
+
+        // "What just happened" digest (2026-12-14 QoL): the world-event
+        // timeline, newest first, display-capped. Pure data (TimelineCore,
+        // lock-guarded) — safe to serve from the HTTP thread.
+        private static string TimelineJson()
+        {
+            var list = new List<object>();
+            List<TimelineCore.Entry> entries;
+            try { entries = TimelineCore.Snapshot(); }
+            catch (Exception) { entries = new List<TimelineCore.Entry>(); }
+            int shown = Math.Min(entries.Count, 120);
+            for (int i = 0; i < shown; i++)
+            {
+                TimelineCore.Entry e = entries[i];
+                list.Add(new Dictionary<string, object>
+                {
+                    ["t"] = (double)e.T,
+                    ["wall"] = e.Wall ?? "",
+                    ["who"] = e.Who ?? "",
+                    ["cat"] = e.Category ?? "event",
+                    ["text"] = e.Text ?? "",
+                    ["rep"] = Math.Max(1, e.Repeat),
+                });
+            }
+            var root = new Dictionary<string, object>
+            {
+                ["total"] = TimelineCore.Count,
+                ["entries"] = list.ToArray(),
             };
             return Json.Write(root);
         }
@@ -847,6 +956,7 @@ details.cfgsec[open]{padding-bottom:2px}
     <div class='navitem sel' _m=kobolds onclick=setMode(&quot;kobolds&quot;)>kobolds</div>
     <div class=navitem _m=settings onclick=setMode(&quot;settings&quot;)>settings</div>
     <div class=navitem _m=serve onclick=setMode(&quot;serve&quot;)>AI server</div>
+    <div class=navitem _m=timeline onclick=setMode(&quot;timeline&quot;)>timeline</div>
     <div class=navitem _m=logs onclick=setMode(&quot;logs&quot;)>logs &amp; reports</div>
   </nav>
   <div id='tabs'></div>
@@ -859,6 +969,13 @@ details.cfgsec[open]{padding-bottom:2px}
   <section id='view_logs' class=view style=display:none>
     <h2>mod log (tail)</h2><div id='log' class='box dim' style='max-height:55vh;overflow-y:auto'></div>
     <h2>AI reports</h2><div id='reports' class='box dim' style='max-height:40vh;overflow-y:auto'></div>
+  </section>
+  <section id='view_timeline' class=view style=display:none>
+    <h2>what just happened <span class=dim>(world events, newest first)</span>
+      &nbsp;<button onclick=post(&quot;/api/ops&quot;,{action:&quot;timeline_clear&quot;})>clear</button>
+      &nbsp;<button id=calmbtn onclick=calmToggle()>calm: …</button>
+      <span class=dim>(calm = idle chatter + muses stop, speech budget floors at quiet; essentials still pass — also a &quot;calm&quot; chat command)</span></h2>
+    <div id='timeline' class='box' style='max-height:72vh;overflow-y:auto'></div>
   </section>
 </main>
 </div>
@@ -930,6 +1047,7 @@ function restoreDetails(el){
 }
 function post(path,obj,cb){
   var x=new XMLHttpRequest();x.open('POST',path);x.setRequestHeader('Content-Type','application/json');
+  x.setRequestHeader('X-KK-UI','1'); // CSRF guard: the server requires this header on every POST
   x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}
     setMeta('<b class='+(r.ok?'ok':'err')+'>'+(r.ok?'ok':'ERR')+':</b> '+esc(r.note||r.error||''));
     if(cb)cb(r)};
@@ -1166,14 +1284,33 @@ function render(d){
   renderChips(insts);
   window._liveVore=d.vore||{};
   window._liveNonConsent=d.non_consent||{};
+  window._calmOn=!!d.calm;
   renderBox('spectate',d.spectate&&d.spectate!=='none'?box('spectate',d.spectate):'',false);
   if(mode==='settings'){ if(!window._settingsBuilt) ensureSettings(); }
   else{window._settingsBuilt=false;clearBox('settings');clearBox('ops');clearBox('memslot');if(mode==='kobolds')renderKobolds(d);}
+  if(mode==='timeline')renderTimeline();
   var lg=(d.log||[]).map(function(l){var c='dim';if(l.indexOf('[warn]')===0)c='warn';if(l.indexOf('[error]')===0)c='err';return String('<div class='+c+'>')+esc(l)+'</div>'}).join('');
   renderBox('log',lg,true);
 }
 function reports(){var x=new XMLHttpRequest();x.open('GET','/api/reports');
   x.onload=function(){renderBox('reports',esc(x.responseText).split('\n').map(function(l){return '<div>'+l+'</div>'}).join(''),true)};x.send()}
+// 'What just happened' digest (2026-12-14 QoL): the world-event timeline,
+// newest first, plus the calm-mode toggle. Fetched per poll like reports —
+// the box renderer dedupes unchanged html, so this stays cheap.
+function renderTimeline(){
+  var x=new XMLHttpRequest();x.open('GET','/api/timeline');
+  x.onload=function(){try{var d=JSON.parse(x.responseText);
+    var rows=(d.entries||[]).map(function(e){
+      var cls=(e.cat==='sex'||e.cat==='vore')?' class=warn':(e.cat==='contact'?' class=dim':'');
+      // Consecutive identical records coalesce in TimelineCore — show the count.
+      return '<div'+cls+'><span class=dim>'+esc(e.wall)+'</span> <b>'+esc(e.who)+'</b> <span class=dim>['+esc(e.cat)+']</span> '+esc(e.text)+(e.rep>1?' <b>×'+e.rep+'</b>':'')+'</div>';
+    }).join('')||'<span class=dim>(nothing yet — events land here as they happen)</span>';
+    renderBox('timeline',rows,false);
+    var b=document.getElementById('calmbtn');
+    if(b){b.textContent=window._calmOn?'calm: ON':'calm: off';b.className=window._calmOn?'danger':'';}
+  }catch(e){}};x.send();
+}
+function calmToggle(){post('/api/ops',{action:'calm'});}
 function cfg(cb){var x=new XMLHttpRequest();x.open('GET','/api/config');x.onload=function(){try{cfgList=JSON.parse(x.responseText)||[]}catch(e){}if(cb)cb()};x.send()}
 function poll(){
   if(PAUSED)return;

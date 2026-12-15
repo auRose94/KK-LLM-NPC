@@ -228,6 +228,141 @@ static class SafeHttpTests
         }
     }
 
+    // ---- Security: same-origin redirects + key redaction (2026-12-14) ----
+
+    // A path-routing server for the redirect + key-redaction tests:
+    //   /redir   → 302 to /final on the SAME origin
+    //   /loop    → 302 to itself (the hop-cap test)
+    //   /cross   → 302 to a foreign host that must NEVER be contacted
+    //   /echokey → 400 whose body echoes the sent key (the hostile-endpoint
+    //              echo that must not reach LogOutput.log)
+    //   /final   → 200 "done"
+    class RedirectServer : IDisposable
+    {
+        HttpListener _listener;
+        Thread _thread;
+        volatile bool _stop;
+        public string Prefix;
+        public readonly List<string> Paths = new List<string>();
+        public string KeyToEcho = "sk-secret-1234567890";
+
+        public RedirectServer()
+        {
+            int port = _port++;
+            Prefix = "http://127.0.0.1:" + port + "/";
+            _listener = new HttpListener();
+            _listener.Prefixes.Add(Prefix);
+            _listener.Start();
+            _thread = new Thread(Loop) { IsBackground = true, Name = "test-redirect-" + port };
+            _thread.Start();
+        }
+
+        void Loop()
+        {
+            while (!_stop)
+            {
+                HttpListenerContext ctx;
+                try { ctx = _listener.GetContext(); }
+                catch (Exception) { return; }
+                string p = ctx.Request.Url.AbsolutePath;
+                lock (Paths) Paths.Add(p);
+                int status = 200;
+                string body = "done";
+                if (p == "/redir") { status = 302; ctx.Response.Headers["Location"] = Prefix + "final"; }
+                else if (p == "/loop") { status = 302; ctx.Response.Headers["Location"] = Prefix + "loop"; }
+                else if (p == "/cross") { status = 302; ctx.Response.Headers["Location"] = "http://kk-fuzz-foreign-host.invalid/x"; }
+                else if (p == "/echokey") { status = 400; body = "{\"error\":\"bad key: " + KeyToEcho + "\"}"; }
+                try
+                {
+                    var buf = new byte[4096];
+                    ctx.Request.InputStream.Read(buf, 0, buf.Length); // drain any POST body
+                    if (status != 200) ctx.Response.StatusCode = status;
+                    var bytes = Encoding.UTF8.GetBytes(status == 302 ? "" : body);
+                    ctx.Response.ContentLength64 = bytes.Length;
+                    ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    ctx.Response.OutputStream.Close();
+                }
+                catch (Exception) { }
+            }
+        }
+
+        public int HitCount { get { lock (Paths) return Paths.Count; } }
+
+        public void Dispose()
+        {
+            _stop = true;
+            try { if (_listener != null) { _listener.Stop(); _listener.Close(); } } catch (Exception) { }
+        }
+    }
+
+    static void PostFollowsSameOriginRedirect()
+    {
+        // retries=1 on purpose: a redirect hop must NOT consume the retry
+        // budget, or a single 302 would exhaust a one-retry caller.
+        using (var srv = new RedirectServer())
+        {
+            string err = null;
+            string body = SafeHttp.Post(srv.Prefix + "redir", "{\"a\":1}", null, 1,
+                TimeSpan.FromSeconds(5), null, null, e => err = e);
+            Assert(body == "done", "redirect: same-origin hop followed (body=" + (body ?? "null") + ", err=" + (err ?? "-") + ")");
+            Assert(srv.HitCount == 2 && srv.Paths[0] == "/redir" && srv.Paths[1] == "/final",
+                "redirect: exactly redir then final, no extra hits (" + srv.HitCount + ")");
+        }
+    }
+
+    static void PostRefusesCrossOriginRedirect()
+    {
+        using (var srv = new RedirectServer())
+        {
+            string err = null;
+            string body = SafeHttp.Post(srv.Prefix + "cross", "{\"a\":1}", "sk-secret-1234567890", 2,
+                TimeSpan.FromSeconds(5), null, null, e => err = e);
+            Assert(body == null, "redirect: cross-origin hop refused (body null)");
+            Assert(err != null && err.Contains("redirect refused"), "redirect: refusal reported (err=" + (err ?? "null") + ")");
+            Assert(srv.HitCount == 1, "redirect: the foreign host was never contacted (hits=" + srv.HitCount + ")");
+        }
+    }
+
+    static void PostRefusesRedirectLoop()
+    {
+        using (var srv = new RedirectServer())
+        {
+            string err = null;
+            string body = SafeHttp.Post(srv.Prefix + "loop", "{}", null, 3,
+                TimeSpan.FromSeconds(5), null, null, e => err = e);
+            Assert(body == null, "loop: redirect loop refused");
+            Assert(err != null && err.Contains("redirect refused"), "loop: refusal reported (err=" + (err ?? "null") + ")");
+            Assert(srv.HitCount <= 5, "loop: the hop cap bounded the chase (hits=" + srv.HitCount + ")");
+        }
+    }
+
+    static void PostRedactsEchoedKeyFromError()
+    {
+        // The hostile endpoint echoes the Authorization value back in a 400
+        // body. That text flows into onError → the log; the key must not
+        // survive the trip.
+        using (var srv = new RedirectServer())
+        {
+            string err = null;
+            string body = SafeHttp.Post(srv.Prefix + "echokey", "{}", srv.KeyToEcho, 1,
+                TimeSpan.FromSeconds(5), null, null, e => err = e);
+            Assert(body == null, "redact: 400 returns null");
+            Assert(err != null && !err.Contains(srv.KeyToEcho),
+                "redact: the echoed key is NOT in the error text (err=" + (err ?? "null") + ")");
+            Assert(err != null && err.Contains(WebSecurityCore.RedactionMarker),
+                "redact: the marker replaced it");
+        }
+    }
+
+    static void GetFollowsSameOriginRedirect()
+    {
+        using (var srv = new RedirectServer())
+        {
+            string body = SafeHttp.Get(srv.Prefix + "redir", null, 1, TimeSpan.FromSeconds(5));
+            Assert(body == "done", "redirect: GET same-origin hop followed");
+        }
+    }
+
     static Func<double> StopwatchStart()
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -248,6 +383,11 @@ static class SafeHttpTests
             GetFailsFastOn404();
             GetSuccess();
             GetRespectsMaxResponseBytes();
+            PostFollowsSameOriginRedirect();
+            PostRefusesCrossOriginRedirect();
+            PostRefusesRedirectLoop();
+            PostRedactsEchoedKeyFromError();
+            GetFollowsSameOriginRedirect();
         }
         catch (Exception e)
         {

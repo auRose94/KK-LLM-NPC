@@ -1817,7 +1817,9 @@ namespace KKLLMNPC
                 Logger.LogInfo("[" + MyName() + "] block kept private (planning prose, no voice): " + TextUtil.Shorten(block, 80));
                 return false;
             }
-            bool canSpeak = hadTrigger || Time.unscaledTime - _turn.IdleChatterT > 90f;
+            // Calm mode (2026-12-14 QoL): idle chatter waits; trigger-driven
+            // speech (someone actually spoke to it) still passes.
+            bool canSpeak = hadTrigger || (!LLMNPCPlugin.CalmMode && Time.unscaledTime - _turn.IdleChatterT > 90f);
             if (!canSpeak) return false;
             if (!hadTrigger) _turn.IdleChatterT = Time.unscaledTime;
             _turn.LastReplyWasBlock = true;
