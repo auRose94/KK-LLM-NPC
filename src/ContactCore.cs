@@ -38,6 +38,22 @@ namespace KKLLMNPC
             return goName != null && goName.StartsWith("vore:", StringComparison.Ordinal);
         }
 
+        // The penetration dwell grace (2026-12-14, Rose's field report): the game's
+        // magnetic auto-insert snaps a shaft into a hole for a split second when two
+        // bodies stand too close — imperfect VR/game controls, not an invitation, and
+        // NOT unconsented sex. A penetration only carries sex semantics (the [sex]
+        // world events, ModHooks sex events, the stim source, the touch/partner
+        // perception) once it has DWELLED through the grace window; a contact that
+        // withdraws inside the window is logged as a brief bump and nothing else.
+        // graceSec <= 0 disables the grace (first frame fires — the old behavior).
+        // firstT <= 0 means "unknown first contact" — treat as passed (never stall).
+        public static bool PenGracePassed(float firstT, float now, float graceSec)
+        {
+            if (graceSec <= 0f) return true;
+            if (firstT <= 0f) return true;
+            return now - firstT >= graceSec;
+        }
+
         // The touch phrase. Inputs are the body's live flags (main-thread reads in
         // Body.ContactText); the ORDER is the honesty:
         //   swallowed       — you are the meal inside someone;

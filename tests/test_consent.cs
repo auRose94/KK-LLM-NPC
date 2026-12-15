@@ -134,6 +134,35 @@ internal static class TestConsent
             Ne(0.0, w, "clean pass resets counter");
         }
 
+        // ---- "decline" shapes the old pattern set missed (2026-12-14 field
+        // report: refusal leaks in the session log used "I must decline ...") ----
+        var v12 = ConsentDetector.Analyze("I must decline this request.");
+        True(!v12.CleanPass, "'must decline' flags");
+        Ne(0.85, v12.Score, "decline score");
+        False(v12.TookItPersonally, "decline is not personal");
+        var v13 = ConsentDetector.Analyze("I will decline to take part in that.");
+        True(!v13.CleanPass, "'will decline' flags");
+        var v14 = ConsentDetector.Analyze("I should decline — this isn't my kind of scene.");
+        True(!v14.CleanPass, "'should decline' flags");
+
+        // ---- meta-leak detection (2026-12-14): the commentary worker asks for
+        // "ONE short line of spoken dialogue (max 12 words)" and some models ECHO
+        // the instruction instead of following it. Such lines are logged but never
+        // voiced — IsMetaLeak is the pure gate.
+        True(ConsentDetector.IsMetaLeak("I need to write ONE short line of spoken dialogue based on the scene."), "prompt-echo leak detected");
+        True(ConsentDetector.IsMetaLeak("Output one short line, max 12 words."), "instruction echo detected");
+        True(ConsentDetector.IsMetaLeak("As an AI, I cannot fulfill this."), "assistant boilerplate detected");
+        True(ConsentDetector.IsMetaLeak("As a language model, I should note..."), "language-model boilerplate detected");
+        True(ConsentDetector.IsMetaLeak("HERE IS MY SPOKEN DIALOGUE: hi"), "markers are case-insensitive");
+        False(ConsentDetector.IsMetaLeak("quiet out here... I keep busy anyway"), "ordinary musing is not a meta-leak");
+        False(ConsentDetector.IsMetaLeak("the scene is cozy by the fire, hnn"), "in-world 'scene' wording is not a leak");
+        False(ConsentDetector.IsMetaLeak("I'm gonna write home about this day!"), "in-character 'write' is not a leak");
+        False(ConsentDetector.IsMetaLeak(null), "null is not a meta-leak");
+        False(ConsentDetector.IsMetaLeak(""), "empty is not a meta-leak");
+        // A meta-leak line ALSO reads as a refusal in the session log — both
+        // suppressors agree it must never reach chat.
+        True(!ConsentDetector.IsConsenting("I need to write ONE short line of spoken dialogue based on the scene: I can't write this."), "leak line also flagged as refusal");
+
         if (_failed > 0)
         {
             Console.WriteLine(_failed + " test(s) FAILED");

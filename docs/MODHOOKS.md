@@ -84,6 +84,13 @@ ships with. Payload: `PenetratorOwner` (null = ownerless toy), `PenetratedBody`
 (null = non-kobold target), their ids, `Hole`, `Model` (the shaft's model name,
 e.g. `KDEFuta`, `dild 1`).
 
+Since 1.15.0 a real penetration must also DWELL through `[Sex] PenGraceSec`
+(default 2 s) before `SexStarted` fires: the game's magnetic auto-insert
+snaps bodies together for a split second when they stand close, and those
+brief contacts are game physics, not sex — no event pair, no perception
+change, and a withdrawal inside the window fires nothing at all
+(`PenGraceSec = 0` restores the old first-frame behavior).
+
 ### Possession — `PossessionHookEvent`
 
 `PossessionStarted` (an agent mind takes a body; `AgentName` = the NPC mind's

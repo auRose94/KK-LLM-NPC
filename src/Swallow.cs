@@ -590,6 +590,9 @@ namespace KKLLMNPC
         {
             try
             {
+                // Accident tier (bare hard landing) is opt-in: jostle physics must
+                // never eat anyone by accident (SwallowLogic.SouthLandingAllowed).
+                if (!SwallowLogic.SouthLandingAllowed(intent, SouthAccidentsEnabled())) return;
                 int fid = faller.GetInstanceID(), tid = target.GetInstanceID();
                 // The landed-on just released this faller? Then the release
                 // triggers own the pair — never let the throwee eat their dropper.
@@ -1000,6 +1003,14 @@ namespace KKLLMNPC
         private static bool PlayerVictimsAllowed()
         {
             var cfg = LLMNPCPlugin.Alive(Plugin) ? Plugin._cfgSwallowPlayerVictims : null;
+            return cfg != null && cfg.Value;
+        }
+
+        // The accident-tier switch for south-vore landings (default OFF — the
+        // 2026-12-14 jostle fix). Crouch-intent landings never consult this.
+        private static bool SouthAccidentsEnabled()
+        {
+            var cfg = LLMNPCPlugin.Alive(Plugin) ? Plugin._cfgSwallowSouthAccidents : null;
             return cfg != null && cfg.Value;
         }
 
@@ -4529,6 +4540,8 @@ namespace KKLLMNPC
         internal ConfigEntry<float> _cfgSwallowReincarnateChance;
         // Safe drop (2026-11-16): hold this key while releasing to disarm vore for that drop.
         internal ConfigEntry<string> _cfgSwallowSafeDropKey;
+        // Accident-tier south vore (2026-12-14): off = only crouch-intent landings eat.
+        internal ConfigEntry<bool> _cfgSwallowSouthAccidents;
         internal ConfigEntry<bool> _cfgSwallowGrowLarger;
         internal ConfigEntry<bool> _cfgSwallowGrowStrength;
         internal ConfigEntry<bool> _cfgSwallowGrowSex;

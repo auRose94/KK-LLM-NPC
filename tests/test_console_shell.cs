@@ -831,15 +831,16 @@ static class ConsoleShellTests
         Assert(r2.Error == null && r2.Steps.Count == 2, "junk step dropped (kept " + (r2.Steps == null ? -1 : r2.Steps.Count) + ")");
         Assert(r2.Steps[0] == "get egg", "first step kept");
 
-        // FSM DSL steps survive the skill add filter (the fsm machine is a skill)
-        var rDsl = ConsoleShell.SkillParseAdd("fsm | machine demo; start idle; state idle; enter -> say \"awake\"; on chat \"hello\" -> say \"hi\" then goto idle; and then the magic happens", 24, 10, 90);
-        Assert(rDsl.Error == null, "fsm DSL add parses (got: " + rDsl.Error + ")");
-        Assert(rDsl.Steps != null && rDsl.Steps.Count == 5, "5 DSL steps kept (got " + (rDsl.Steps == null ? -1 : rDsl.Steps.Count) + ")");
-        Assert(rDsl.Steps != null && rDsl.Steps.Contains("state idle"), "state idle kept");
-        Assert(rDsl.Steps != null && rDsl.Steps.Contains("machine demo") && rDsl.Steps.Contains("start idle"), "machine/start DSL kept");
-        Assert(rDsl.Steps != null && rDsl.Steps.Contains("enter -> say \"awake\""), "enter DSL kept");
-        Assert(rDsl.Steps != null && rDsl.Steps.Contains("on chat \"hello\" -> say \"hi\" then goto idle"), "on chat DSL kept");
-        Assert(rDsl.Steps != null && !rDsl.Steps.Contains("and then the magic happens"), "junk DSL step still dropped");
+        // The FSM DSL was SCRAPPED (2026-12-14, Rose's field report: it spammed
+        // chat and models couldn't adjust it): skill steps must now be REAL
+        // console commands, so a pure-DSL add is refused with a clear error and
+        // mixed adds keep only the real-command parts.
+        var rDsl = ConsoleShell.SkillParseAdd("fsm | machine demo; enter -> say \"awake\"; on chat \"hello\" -> say \"hi\" then goto idle; and then the magic happens", 24, 10, 90);
+        Assert(rDsl.Error != null, "pure-DSL add refused (FSM scrapped; got: " + rDsl.Error + ")");
+        Assert(rDsl.Error != null && rDsl.Error.Contains("REAL console command"), "refusal names the real-command rule");
+        var rMix = ConsoleShell.SkillParseAdd("greet | say \"hi\"; on chat \"hello\" -> say \"hi\"; ls", 24, 10, 90);
+        Assert(rMix.Error == null && rMix.Steps.Count == 2, "mixed add keeps real steps only (got " + (rMix.Steps == null ? -1 : rMix.Steps.Count) + ")");
+        Assert(rMix.Steps != null && rMix.Steps.Contains("ls") && !rMix.Steps.Contains("on chat \"hello\" -> say \"hi\""), "DSL part dropped, real steps kept");
 
         // errors
         Assert(ConsoleShell.SkillParseAdd("no bar here", 24, 10, 90).Error != null, "missing | refused");

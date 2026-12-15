@@ -217,32 +217,6 @@ DumpDir =                ; folder holding the *.full.json dumps (empty = off)
 | `Enabled` | `true` | bool | Load a scene dump as a static world gazetteer: `find <thing>` resolves map-wide (distance, bearing, ready `go_to x:… z:…`) when live lookup misses; `go_to <name>` falls back to dump coords before "unknown_place"; agents get a one-shot "world intel" grounding event listing the world's contents. |
 | `DumpDir` | *(empty)* | path | Folder holding the dumps. Empty = off. Example: the KodotKare port's `scene_dumps/scene` folder. |
 
-## [AgentFSM] — LLM-programmed behavior machines
-
-Each agent owns a behavior STATE MACHINE stored as its `fsm` skill (seeded
-with a standard one at first turn — greeting, idle dwell and regrow hooks;
-the model edits it line-by-line with
-`skill add fsm | state idle ; on chat "hello" -> say "Hi" then goto busy ;
-timer 420 -> say "still here"`). Triggers: `enter`, `on chat <pat>`,
-`on event <pat>`, `timer <s>`; actions: `say`, `cmd <command>`, `emit`,
-`goto <state>`; chain actions with `then` (outside quoted strings). Patterns are QUOTED STRINGS,
-matched as case-insensitive substrings (no wildcards). DSL steps
-(`state`, `enter`, `on chat`, `on event`, `timer`, `machine`, `start`)
-are kept by `skill add` — junk steps are still dropped. The runtime
-executes it every turn BEFORE the LLM is consulted — matched events are
-handled instantly and for free, unmatched ones flow to the model as
-usual, and machines persist as skills (saved
-lives and inherited bodies carry the behavior culture forward).
-
-```ini
-[AgentFSM]
-Mode = assist
-```
-
-| Key | Default | Range | Purpose |
-|-----|---------|-------|---------|
-| `Mode` | `assist` | off, assist, full | `off` = machines don't run. `assist` = the machine acts first on each turn's events and the LLM still polls every beat (safe rollout). `full` = a machine that consumed every event SKIPS the LLM turn entirely — the token economy for multi-avatar play — with a forced-poll ladder (unmatched events never skip; a periodic check-in hands the model a digest of what its machine said so it can refine it). |
-
 ## [Needs] — Body State
 
 | Key | Default | Range | Purpose |
@@ -326,6 +300,7 @@ Mode = assist
 | `SwallowSizeGates` | `true` | Size-balanced vore (2026-11-16): a meal too big for the eater's stomach is refused outright — the ceiling rises with the eater's `bellySize` gene (the game's own stomach-capacity stat, `bellyContainer.maxVolume`), so big-stomach predators eat big prey as a build choice. Always on regardless: pull-in and digestion time scale with meal size (0.75–2x / 0.5–3x), a size-scaled belly bulge shows the meal (easing as digestion progresses), and enough `kick`ing from inside forces a throw-up — bigger meals kick much harder (4 kicks at the ceiling vs ~24 for a tiny snack). Off = any stomach holds any meal (timing/bulge/struggle still apply). |
 | `SwallowReincarnateChance` | `0.15` | 0–1 | Reincarnation (2026-11-16): the chance a fully-consumed **Destroy**-fate victim refuses the end — a **soul egg** carrying their OWN body slips free, their saved life linked for rebirth (plant it in soil and they return as themselves, memories intact; the eater is told they hold "their SECOND CHANCE — yours to deliver or devour"). 0 = never (final deaths are final); 1 = every destruction leaves an egg. Grow absorptions stay integrated — no second chance for those. A swallowed meal also rides the belly as real **LivePrey reagent** (pink, readable by reagent scanners, slow-cooked by the game's own metabolism — the level IS the digestion). |
 | `SwallowSafeDropKey` | `LeftShift` | KeyCode / empty | **SAFE DROP**: hold this key while releasing a held kobold and NO swallow trigger fires for that drop — they just land. The fix for accidental vore when placing kobolds at work stations near each other (or below yourself): place freely with the key held, no arming/disarming dance. Any Unity KeyCode name; empty = off. Also in 1.3.1: the jump-escape fix — the swallow launch brake now needs a real sustained climb (24 ticks above 3.4 m/s), so jumpy hosts no longer lose their meals. |
+| `SwallowSouthAccidents` | `false` | South-vore ACCIDENT tier (2026-12-14 field report): a body FLUNG by game physics hard-landing on another body used to be able to start a swallow mid-jostle — nobody ate anybody on purpose. Off (default): only the deliberate crouch-intent tier fires (a controlled crouch-landing); a bare jostled hard landing just lands. On re-arms the accident tier — `SwallowEnabled` + the faller's own `SwallowDestination` arming still required. |
 | `SwallowGrowLarger` | `true` | `[SwallowEffect=Grow]` gain the person's size: your `baseSize` gene += `SwallowGrowPercent`% of theirs — you visibly grow. |
 | `SwallowGrowStrength` | `true` | `[SwallowEffect=Grow]` gain strength: +1 grab (carry more at once, cap 8) and `maxEnergy` += `SwallowGrowPercent`% of theirs. |
 | `SwallowGrowSex` | `true` | `[SwallowEffect=Grow]` gain the person's curves: your `breastSize` += `SwallowGrowPercent`% of theirs; a dick you already have grows by the same % (length + thickness together); and if THEY had a dick and you didn't, you gain their whole groin — their equip id plus their dick/ball sizes copied exactly (a fraction of a dick would be invisible, and absorbing someone means owning their groin). Applied live through the game's own `SetGenes`, so new curves or a gained dick show the moment digestion completes — on AI kobolds and on your own body (self-eat) alike. |
@@ -387,3 +362,9 @@ Mode = assist
 | `Enabled` | `true` | Detect when an LLM won't take part in the mod's adult (NSFW/vore) roleplay — it refuses the content, refuses the kink, or takes the request personally (moralises, feels insulted, says it won't consent). Such a model can still play ordinary KoboldKare SFW; it just gets flagged instead of being repeatedly driven through content it won't cooperate with. |
 | `SFWOnly` | `true` | When a model is flagged non-consenting, append an SFW-only directive to its next prompt so it plays ordinary (non-sexual) roleplay. Off = the flag stays visible (WebUI, resettable) but the model is driven exactly as before. |
 | `FlagThreshold` | `0.6` | Running score at which a model is flagged. One strong refusal flags immediately regardless; weak signals accumulate to this. `0` = strong signals only. A clean pass resets the counter — an occasional "that's too far" never flags on its own. |
+
+## [Sex] — Penetration semantics
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `PenGraceSec` | `2` | How long a penetration must DWELL before it counts as sex (seconds, clamped 0–10; `0` = the old first-frame behavior). The game's magnetic auto-insert snaps a shaft into a hole for a split second when two bodies stand too close — imperfect controls, not an invitation. Inside the grace window a contact carries NO sex semantics: no `[sex]` world event, no ModHooks `SexStarted`/`SexEnded`, no stim source, and the touch/partner perception stays clean; withdrawing before the window is logged as a brief game-physics bump and nothing else happens. Sustained penetration fires everything once the window passes (exactly once per contact). The swallow system's vore-insert machinery is deliberate and unaffected. (2026-12-14, Rose's field report: split-second accidental insertions were reading as unwanted sex and flooding chat.) |

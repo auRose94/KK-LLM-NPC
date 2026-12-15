@@ -178,6 +178,18 @@ namespace KKLLMNPC
             return victimY >= headY - HeadAboveTolerance;
         }
 
+        // ---- south-vore landing tiers (2026-12-14, Rose's field report) ----
+        // A CROUCHED fall is intent: holding crouch through the descent aims the
+        // landing, so it always lands the swallow. A bare hard landing is the
+        // ACCIDENT tier: the game's jostle physics (grabbed, flung, dropped)
+        // produces real fall velocities with zero intent, and with the accident
+        // tier live it accidentally ate two kobolds in one session. The accident
+        // tier only runs when [LittleTreats] SwallowSouthAccidents is ON.
+        public static bool SouthLandingAllowed(bool intent, bool accidentsEnabled)
+        {
+            return intent || accidentsEnabled;
+        }
+
         // ---- Grow-mode sex genes ----
         // What absorbing a body does to the eater's curves and groin, computed from
         // the two bodies' numbers (no game types — src/Swallow.cs maps these onto

@@ -24,7 +24,7 @@ weaken those gates casually; see `docs/VORE.md` before touching that area.
 ## Commands
 
 ```bash
-./run_tests.sh                  # all 27 pure-C# suites + python linter selftest — THE gate (CI runs this)
+./run_tests.sh                  # all 34 pure-C# suites + python linter selftest — THE gate (CI runs this)
 ./run_tests.sh json swallow     # subset by suite name (exact or prefix)
 tools/lint_config.py            # lint the game's live cfg vs docs/CONFIG.md (--selftest, --strict)
 ./check_syntax.sh               # parse-only check, no game install needed
@@ -51,7 +51,7 @@ subset), which is exactly why the full build check exists.
 ## Repo map
 
 ```
-src/                 ~50 files; 27 of them declare `partial class NPCInstance`
+src/                 82 files; 28 of them declare `partial class NPCInstance`
   Main.cs            BepInEx plugin entry: config binding, instance lifecycle
   NPCInstance.cs     core per-NPC state; the rest of the class is split by subsystem:
   Llm.cs             decision loop, LLM query, tool extraction, plan chaining
@@ -166,8 +166,32 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
 - `CONTRIBUTING.md` — style, PR checklist, game-API integration notes
 - `wip/BASE-GAME-AI.md` — reverse-engineered game internals
 
-## Current state (2026-12-12)
+## Current state (2026-12-14)
 
+- **v1.15.0 (2026-12-14): the calm-session pass — FSM scrapped, penetration
+  dwell grace, south-vore accident gate, commentary suppression** (uncommitted;
+  version bumped in `src/Main.cs`). Rose's Dec-14 playtest report (fast
+  inference engine, chaotic session) drove all four: (1) the v1.14.0 FSM is
+  DELETED (`AgentStateMachine.cs`/`AgentStateMachineCore.cs`, `[AgentFSM]`,
+  the `fsm` prompt extra, the `agentfsm` suite) — its timer rules spammed chat
+  (~60× "quiet out here... I keep busy anyway"), it supplied unrelated canned
+  dialog, and models couldn't adjust it (`fsm` was never in the manual);
+  `ConsoleShell.SkillParseAdd` now requires REAL console-command steps
+  (`IsStepLine` gone with the subsystem). (2) `[Sex] PenGraceSec` (default 2 s,
+  clamped 0–10): sex semantics (`[sex]` events, ModHooks SexStarted/Ended,
+  stim source, touch/partner perception) fire only after a penetration DWELLS
+  through the window, once per contact (`graceFired` latch replaces the 30 s
+  `lastEventT` throttle) — the game's magnetic auto-insert's split-second snaps
+  are logged as brief game-physics contacts instead. Wired in `Body.cs` for
+  both directions + every perception read (`PenEntryCounts`/`DickEntryCounts`);
+  pure `ContactCore.PenGracePassed`; the vore-insert machinery keeps its
+  immediate behavior. (3) `[LittleTreats] SwallowSouthAccidents` (default
+  false) gates the south-vore ACCIDENT tier only — a jostled hard landing no
+  longer eats anyone; the deliberate crouch-intent tier is unchanged
+  (`SwallowLogic.SouthLandingAllowed`). (4) The commentary worker's musing is
+  logged but never SPOKEN when it meta-leaks the prompt or refuses
+  (`ConsentDetector.IsMetaLeak` markers + a "should/must/will decline"
+  pattern). 34 C# suites.
 - **v1.14.0 (2026-12-12): the FSM DSL redesign + hot-path opts** (version
   bumped in `src/Main.cs`). Full DSL redesign of the behavior machine
   (`src/AgentStateMachineCore.cs`): patterns are QUOTED STRINGS
@@ -309,7 +333,7 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
   of the line — matches the ray lanes), and FindPathSmoothed gained a
   deviation-tolerant simplification pass (drop posts whose removal keeps rays
   clear and stays within a body width; steps straighten, cliffs don't).
-27 C# suites.
+34 C# suites.
 - 2026-11-17 **LM Studio adoption (v1.4.0, committed in v1.5.0)** — the
   `[LMStudio]` section mirrors `[Ollama]`: watcher adopts an externally-running
   LM Studio via `/api/v0/models` (load state + REAL context window + quant in
@@ -376,7 +400,7 @@ docs/                ARCHITECTURE / CONFIG / MODELS / VORE / vision-dump-spec
   `tests/test_turncore.cs` drives whole agent turns with a scripted fake LLM +
   fake world; `tests/test_soak.cs` is the long-horizon soak (3 agents ×
   `SOAK_ROUNDS` turns over pathological replies — CI's nightly schedule scales
-  it to 2000). 27 C# suites total.
+  it to 2000). 34 C# suites total.
 - v1.2.3 (2026-11-05): new default profile — rapid/immersive/Ollama-first.
   Shipped defaults now reflect a well-played setup (no existing config file is
   touched — BepInEx only writes a key on first launch). Ollama adoption

@@ -950,33 +950,21 @@ namespace KKLLMNPC
             {
                 string step = raw.Trim();
                 if (step.Length == 0) continue;
-                if (!IsStepLine(step)) continue; // junk/junk step silently dropped
+                // A step must be a REAL console command — junk is silently dropped.
+                var cl = ConsoleShell.Parse(step);
+                if (cl == null || cl.IsUnknown) continue;
                 if (step.Length > stepMaxChars) step = step.Substring(0, stepMaxChars);
                 if (steps.Count == 0 || steps[steps.Count - 1] != step) steps.Add(step);
             }
             if (steps.Count == 0)
             {
-                r.Error = "no valid steps — each ';' part must be a REAL command or FSM DSL line";
+                r.Error = "no valid steps — each ';' part must be a REAL console command";
                 return r;
             }
             if (steps.Count > maxSteps) steps = steps.GetRange(0, maxSteps);
             r.Name = name;
             r.Steps = steps;
             return r;
-        }
-
-        // A skill step is either a real console command or an FSM DSL line
-        // (state / enter / on chat / on event / timer / machine / start).
-        // The FSM machine is stored as a skill ("fsm"), so its DSL steps must
-        // survive the skill add filter or the standard machine never installs.
-        private static bool IsStepLine(string step)
-        {
-            var cl = ConsoleShell.Parse(step);
-            if (cl != null && !cl.IsUnknown) return true;
-            string s = step.Trim();
-            if (s.StartsWith("machine ") || s.StartsWith("start ") || s.StartsWith("state ")) return true;
-            string low = s.ToLowerInvariant();
-            return low.StartsWith("enter ") || low.StartsWith("on chat ") || low.StartsWith("on event ") || low.StartsWith("timer ");
         }
 
         public static bool IsPayloadCommand(string canonical)

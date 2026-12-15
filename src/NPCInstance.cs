@@ -426,8 +426,12 @@ namespace KKLLMNPC
             catch (Exception) { }
         }
 
-        // Penetration awareness.
-        private class PenState { public string name; public float depth; public float lastT; public float vel; public string hole; public Transform src; public float lastEventT = -1e9f; public List<float> History = new List<float>(); } // History: (t,d) pairs, last ~5s — the rhythm graph
+        // Penetration awareness. firstT/graceFired: the dwell-grace window
+        // (2026-12-14) — a penetration only carries sex semantics (world events,
+        // mod hooks, stim source, touch/partner perception) once it has dwelled
+        // through [Sex] PenGraceSec; a split-second magnetic snap that withdraws
+        // inside the window stays a game-physics bump, never "sex".
+        private class PenState { public string name; public float depth; public float lastT; public float firstT = -1e9f; public bool graceFired; public float vel; public string hole; public Transform src; public List<float> History = new List<float>(); } // History: (t,d) pairs, last ~5s — the rhythm graph
         private readonly Dictionary<object, PenState> _pen = new Dictionary<object, PenState>();
         private readonly Dictionary<object, PenState> _dickIn = new Dictionary<object, PenState>();
         private ScriptableReagent _eggReagent;

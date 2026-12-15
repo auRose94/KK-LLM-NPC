@@ -5,6 +5,59 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.0] — 2026-12-14
+
+### Removed (2026-12-14 — the FSM is scrapped)
+
+- **The agent FSM is gone** (`src/AgentStateMachine.cs`, `src/AgentStateMachineCore.cs`,
+  the `[AgentFSM]` section, the `fsm` prompt extra, the `agentfsm` test suite).
+  Rose's field report on the v1.14.0 machine: it spammed chat (a timer rule
+  with no `goto` never reset its dwell, so "quiet out here... I keep busy
+  anyway" fired ~60× per session), supplied unrelated canned dialog, and the
+  models could not actually adjust it — `fsm` was never in the manual, so no
+  model ever learned the vocabulary. Skill steps must now be REAL console
+  commands (`ConsoleShell.SkillParseAdd` drops every DSL-flavored part; the
+  `IsStepLine` leniency died with the subsystem). Agents still program their
+  own routines the way they always could: `skill add` + `timer`/`say`/`look`.
+
+### Added (2026-12-14 — calmer sessions)
+
+- **`[Sex] PenGraceSec` (default 2 s) — the penetration dwell grace.** The
+  game's magnetic auto-insert snaps a shaft into a hole for a split second
+  when two bodies stand too close. Sex semantics — the `[sex]` world event,
+  ModHooks `SexStarted`/`SexEnded`, the stim source, the touch/partner
+  perception — now fire only once a penetration has DWELLED through the grace
+  window, exactly once per contact (the `graceFired` latch replaces the old
+  30 s `lastEventT` throttle). A contact that withdraws inside the window is
+  logged as a brief game-physics bump: no event, no hook, no "unwanted sex"
+  reading. `0` restores the old first-frame behavior. The swallow system's
+  vore-insert machinery is deliberate and keeps its immediate behavior. Pure
+  decision in `ContactCore.PenGracePassed` (test_contact); wired in `Body.cs`
+  for both directions and every perception read.
+- **`[LittleTreats] SwallowSouthAccidents` (default false) — south-vore
+  accident-tier gate.** A body flung by game physics that hard-lands on
+  another body used to be able to start a swallow mid-jostle ("south vore
+  (hard landing)"). Off (default): only the deliberate crouch-intent tier
+  fires; a bare jostled hard landing just lands. On re-arms the accident
+  tier (`SwallowEnabled` + the faller's own destination arming still
+  required). Pure gate in `SwallowLogic.SouthLandingAllowed` (test_swallow).
+- **Commentary suppression.** The creative-commentary worker's musing line is
+  now logged but never SPOKEN when it echoes the prompt's plumbing
+  (`ConsentDetector.IsMetaLeak`: "spoken dialogue", "based on the scene",
+  "as an AI", …) or refuses the scene (new "should/must/will decline"
+  pattern). Field report: refusal leaks and meta-leaks were reaching chat as
+  in-character dialog and reading as the mod glitching.
+
+### Fixed (2026-12-14 — the chaotic-session report)
+
+- Split-second magnetic insertions were read as unwanted sex: every 0.2 s
+  snap produced a full `[sex]` event pair + ModHooks fires + explicit RP
+  floods (and `[NonConsent]` flag accumulation) on either end. The grace
+  window above is the fix — brief contacts stay quiet on both sides.
+- Accidental swallows from being jostled (the player eating NPCs mid-cascade)
+  are gated behind `SwallowSouthAccidents` as above; the deliberate
+  crouch-intent south vore is unchanged.
+
 ## [1.14.0] — 2026-12-12
 
 ### Added (2026-12-12 — grounded vision prompt + follow mode fixes)

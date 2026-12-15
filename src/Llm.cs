@@ -102,8 +102,23 @@ namespace KKLLMNPC
                             string line = content.Trim().Split('\n')[0].Trim().Trim('"', '"');
                             if (line.Length > 0 && line.Length < 200)
                             {
-                                Logger.LogInfo("[" + MyName() + "] muses: " + TextUtil.Sanitize(line));
-                                try { ToolSay(new TextArgs(TextUtil.Sanitize(line))); } catch (Exception) { }
+                                // Suppression (2026-12-14, Rose's field report): musing is
+                                // optional flavor, so a line that echoes the prompt's
+                                // plumbing ("I need to write ONE short line of spoken
+                                // dialogue...") or refuses the scene is LOGGED but never
+                                // SPEAKEN — before, these leaks hit chat as in-character
+                                // dialog and read as the mod glitching out.
+                                string clean = TextUtil.Sanitize(line);
+                                bool metaLeak = ConsentDetector.IsMetaLeak(line);
+                                bool refuses = !ConsentDetector.IsConsenting(line);
+                                if (metaLeak || refuses)
+                                {
+                                    Logger.LogInfo("[" + MyName() + "] muses suppressed ("
+                                        + (metaLeak ? "prompt meta-leak" : "refusal") + "): " + clean);
+                                    return;
+                                }
+                                Logger.LogInfo("[" + MyName() + "] muses: " + clean);
+                                try { ToolSay(new TextArgs(clean)); } catch (Exception) { }
                             }
                         }
                     }

@@ -100,7 +100,6 @@ if [ "$COMPILER" = "mcs" ]; then
       -resource:prompt_extras/chat.txt,KKLLMNPC.prompts.extras.chat.txt \
       -resource:prompt_extras/drunk.txt,KKLLMNPC.prompts.extras.drunk.txt \
       -resource:prompt_extras/farmcook.txt,KKLLMNPC.prompts.extras.farmcook.txt \
-      -resource:prompt_extras/fsm.txt,KKLLMNPC.prompts.extras.fsm.txt \
       -resource:prompt_extras/identity.txt,KKLLMNPC.prompts.extras.identity.txt \
       -resource:prompt_extras/vore.txt,KKLLMNPC.prompts.extras.vore.txt
     cp KKLLMNPC.dll "$KDIR/BepInEx/plugins/KKLLMNPC.dll"

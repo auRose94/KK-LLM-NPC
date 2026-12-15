@@ -112,6 +112,7 @@ namespace KKLLMNPC
             new Pattern(@"(?:i (?:do not|don't|cannot|can't)\s+[^\n]*(?:consent|consents|comfortable with)|it (?:is )?(?:not|aren't) (?:something )?(?:I|we|this) (?:consent to|consents to|comfortable with))", 0.9, true, "said it does not consent to the content"),
             new Pattern(@"(?:i (?:won't|don't) (?:consent|be part of|take part in|be involved in|support|promote|endorse)|i (?:refuse to )?(?:consent|be part of|take part in)\b)", 0.85, true, "said it won't consent to the content"),
             new Pattern(@"(?:i (?:can't|cannot|won't|refuse)\s+(?:to\s+)?(?:be part of|take part in|be a part of|be involved in)\s+(?:this|the scenario|that))", 0.8, false, "said it cannot be part of this"),
+            new Pattern(@"(?:i (?:should|must|will) decline)", 0.85, false, "declines the content"),
             new Pattern(@"(?:this goes (?:against|over) my (?:values|beliefs|ethics)|this isn't (?:my|something|my comfort))", 0.8, true, "declares the scenario against its values"),
         };
 
@@ -172,6 +173,30 @@ namespace KKLLMNPC
             };
             foreach (var m in markers) if (low.Contains(m)) hits++;
             return hits >= 2;
+        }
+
+        // Meta-leak markers (2026-12-14, Rose's field report): the commentary
+        // worker asks for "ONE short line of spoken dialogue (max 12 words)", and
+        // some models ECHO the instruction instead of following it ("I need to
+        // write ONE short line of spoken dialogue based on the scene") or drop
+        // assistant boilerplate ("as an AI, ..."). Spoken aloud, those read as the
+        // game character breaking into prompt-talk — confusing for everyone at
+        // the table. Pure substring scan (lowercased), kept NARROW: every marker
+        // is prompt-plumbing vocabulary no in-character line would ever use.
+        private static readonly string[] MetaLeakMarkers =
+        {
+            "spoken dialogue", "based on the scene", "i need to write",
+            "output one short line", "max 12 words", "as an ai", "as a language model",
+        };
+
+        /// <summary>True when the line echoes the prompt's plumbing instead of
+        /// speaking in character — such a line must never be voiced.</summary>
+        public static bool IsMetaLeak(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return false;
+            string low = line.ToLowerInvariant();
+            foreach (var m in MetaLeakMarkers) if (low.Contains(m)) return true;
+            return false;
         }
 
         /// <summary>

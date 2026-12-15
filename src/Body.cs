@@ -81,20 +81,27 @@ namespace KKLLMNPC
                     {
                         if (!_dickIn.TryGetValue(listener, out st))
                         {
-                            st = new PenState { name = hole, hole = hole, depth = 0.05f, lastT = Time.unscaledTime };
+                            st = new PenState { name = hole, hole = hole, depth = 0.05f, lastT = Time.unscaledTime, firstT = Time.unscaledTime };
                             _dickIn[listener] = st;
-                            FireDickSexEvent(true, listener, hole);
+                            // No immediate fire — the dwell grace decides: a
+                            // split-second snap must never become a sex event
+                            // (2026-12-14). DickSexGraceFire (called below and
+                            // from every NotifyDickTick) fires the sex semantics
+                            // exactly once, when the window has passed.
                         }
                         st.src = listener.lastTarget;
                         //Logger.LogInfo("dick in " + hole);
                         //EmitAmbient("haa~"); // their dick slid in
-                        _stimSource = PartnerName(listener.lastTarget, hole);
-                        _stimSourceT = Time.unscaledTime;
+                        DickSexGraceFire(st, listener, hole);
                     }
                     else
                     {
-                        bool wasIn = _dickIn.Remove(listener);
-                        if (wasIn) FireDickSexEvent(false, listener, hole);
+                        PenState gone;
+                        bool wasIn = _dickIn.TryGetValue(listener, out gone);
+                        if (wasIn) _dickIn.Remove(listener);
+                        if (wasIn && gone.graceFired) FireDickSexEvent(false, listener, hole);
+                        else if (wasIn)
+                            Logger.LogInfo("brief contact: our dick snapped into " + hole + " and back out inside the grace window — game physics, not sex (no event, no hook)");
                     }
                 }
             }
@@ -121,11 +128,11 @@ namespace KKLLMNPC
                     PenState st;
                     if (!_dickIn.TryGetValue(listener, out st))
                     {
-                        st = new PenState { name = hole, hole = hole, lastT = Time.unscaledTime };
+                        st = new PenState { name = hole, hole = hole, lastT = Time.unscaledTime, firstT = Time.unscaledTime };
                         _dickIn[listener] = st;
-                        // Their own body event too: the model is the one penetrating.
-                        PushWorldEvent("[sex] you are penetrating someone — " + hole + "; thrust to move with the rhythm (feel shows the live state)");
-                        FireDickSexEvent(true, listener, hole);
+                        // Their own body event too — but grace-gated: the model
+                        // learns it is penetrating someone only once the contact
+                        // DWELLS (a split-second magnetic snap is a bump, not sex).
                     }
                     st.src = listener.lastTarget;
                     float d = Mathf.Max(0f, 0.05f - Mathf.Min(0f, dist)); // distToHole<0 => inside
@@ -137,6 +144,7 @@ namespace KKLLMNPC
                     st.History.Add(nT);
                     st.History.Add(d);
                     while (st.History.Count > 2 && nT - st.History[0] > 5.0f) st.History.RemoveRange(0, 2);
+                    DickSexGraceFire(st, listener, hole);
                 }
             }
             catch (Exception e) { Logger.LogDebug($"NotifyDickTick error: {e.Message}"); }
@@ -162,6 +170,23 @@ namespace KKLLMNPC
                         tgtKb, tgtKb != null ? tgtKb.GetInstanceID() : 0, hole, model);
             }
             catch (Exception) { }
+        }
+
+        // The grace-window gate for the penetrating direction: fire the sex
+        // semantics ([sex] world event, ModHooks SexStarted, stim source) exactly
+        // once, and only after the contact has dwelled through [Sex] PenGraceSec
+        // (2026-12-14 — a split-second magnetic snap is game physics, not sex).
+        // graceFired on PenState makes this idempotent across the entry event and
+        // the per-frame tick.
+        private void DickSexGraceFire(PenState st, KKPenetratorListener listener, string hole)
+        {
+            if (st == null || st.graceFired) return;
+            if (!ContactCore.PenGracePassed(st.firstT, Time.unscaledTime, PenGraceSec())) return;
+            st.graceFired = true;
+            FireDickSexEvent(true, listener, hole);
+            _stimSource = PartnerName(listener != null ? listener.lastTarget : null, hole);
+            _stimSourceT = Time.unscaledTime;
+            PushWorldEvent("[sex] you are penetrating someone — " + hole + "; thrust to move with the rhythm (feel shows the live state)");
         }
 
         private string DickInInfo()
@@ -1565,33 +1590,26 @@ namespace KKLLMNPC
                     {
                         if (!_pen.TryGetValue(penetrator, out st))
                         {
-                            st = new PenState { name = whoPen, lastT = now, depth = worldSpaceDistanceToPenetrator, vel = 0f, hole = ClassifyPenetrable(penetrable) };
+                            st = new PenState { name = whoPen, lastT = now, firstT = now, depth = worldSpaceDistanceToPenetrator, vel = 0f, hole = ClassifyPenetrable(penetrable) };
                             _pen[penetrator] = st;
                             Logger.LogInfo("penetrated by " + whoPen + " (" + st.hole + ")");
-                            // MOD HOOK: real sex started — the labeled vore insert
-                            // (a meal, not a partner) deliberately never fires these.
-                            if (!voreInsert)
-                                ModHooks.FireSexStarted(owner, owner != null ? owner.GetInstanceID() : 0,
-                                    _kobold, _kobold != null ? _kobold.GetInstanceID() : 0,
-                                    st.hole, model);
-                            //EmitAmbient("hah~"); // being entered
-                            _stimSource = whoPen; // name the source: partner or machine part
-                            _stimSourceT = now;
-                            // Throttle the body event: while a penetration holds, only
-                            // notify the model once per cooldown — repeated fan-outs
-                            // used to clog the console stream and crowd out replies.
-                            if (now - st.lastEventT >= 30f)
+                            if (voreInsert)
                             {
-                                st.lastEventT = now;
-                                // The model's OWN body event: sex reaches CONSOLE MODE as a
-                                // world event now — models used to learn "there's an egg in
-                                // me" minutes later and never knew they were being entered.
+                                // The meal machinery keeps its IMMEDIATE behavior — a
+                                // swallow session is deliberate, and the insert gets its
+                                // explanation the moment it arrives.
+                                st.graceFired = true;
+                                //EmitAmbient("hah~"); // being entered
+                                _stimSource = whoPen; // name the source: partner or machine part
+                                _stimSourceT = now;
                                 PushWorldEvent("[sex] you are BEING PENETRATED — " + whoPen + " entered your " + st.hole
                                     + ". This is real and happening NOW; respond (say), match/ask the rhythm, or use `feel` + `thrust` to take part — you may be locked in an animation meanwhile");
-                                if (voreInsert)
-                                    PushWorldEvent("[vore-pen] CLARIFICATION: " + whoPen + " is a VORE INSERT — the swallowed meal's body is acting as the shaft while it slides deeper (" + st.hole
-                                        + "). It widens you and yes, it CAN feel sexual in context — that is the insert doing it, not a partner making love; your meal is still a meal.");
+                                PushWorldEvent("[vore-pen] CLARIFICATION: " + whoPen + " is a VORE INSERT — the swallowed meal's body is acting as the shaft while it slides deeper (" + st.hole
+                                    + "). It widens you and yes, it CAN feel sexual in context — that is the insert doing it, not a partner making love; your meal is still a meal.");
                             }
+                            // A real penetration fires NOTHING yet — the dwell grace
+                            // below decides (a split-second magnetic snap is a game-
+                            // physics bump, not sex; 2026-12-14 Rose's field report).
                         }
                         st.src = penetrator.gameObject != null ? penetrator.transform : null;
                         float d = worldSpaceDistanceToPenetrator;
@@ -1603,18 +1621,50 @@ namespace KKLLMNPC
                         st.History.Add(now);
                         st.History.Add(d);
                         while (st.History.Count > 2 && now - (float)st.History[0] > 5.0) st.History.RemoveRange(0, 2);
+                        // Dwell grace: the sex semantics fire exactly ONCE, and only
+                        // after the contact has dwelled through [Sex] PenGraceSec.
+                        // MOD HOOK: real sex started — the labeled vore insert (a meal,
+                        // not a partner) deliberately never fires these (it fired
+                        // immediately at entry, above).
+                        if (!st.graceFired && !voreInsert && ContactCore.PenGracePassed(st.firstT, now, PenGraceSec()))
+                        {
+                            st.graceFired = true;
+                            ModHooks.FireSexStarted(owner, owner != null ? owner.GetInstanceID() : 0,
+                                _kobold, _kobold != null ? _kobold.GetInstanceID() : 0,
+                                st.hole, model);
+                            //EmitAmbient("hah~"); // being entered
+                            _stimSource = whoPen; // name the source: partner or machine part
+                            _stimSourceT = now;
+                            // The model's OWN body event: sex reaches CONSOLE MODE as a
+                            // world event now — models used to learn "there's an egg in
+                            // me" minutes later and never knew they were being entered.
+                            PushWorldEvent("[sex] you are BEING PENETRATED — " + whoPen + " entered your " + st.hole
+                                + ". This is real and happening NOW; respond (say), match/ask the rhythm, or use `feel` + `thrust` to take part — you may be locked in an animation meanwhile");
+                        }
                     }
                     else if (_pen.TryGetValue(penetrator, out st))
                     {
                         _pen.Remove(penetrator); // pulled out
-                        Logger.LogInfo(whoPen + " pulled out");
-                        if (!voreInsert)
-                            ModHooks.FireSexEnded(owner, owner != null ? owner.GetInstanceID() : 0,
-                                _kobold, _kobold != null ? _kobold.GetInstanceID() : 0,
-                                st.hole, model);
-                        PushWorldEvent(voreInsert
-                            ? "[vore-pen] the vore insert (" + whoPen + ") withdrew/lost grip — your " + st.hole + " settles closed again"
-                            : "[sex] " + whoPen + " withdrew — that round is over; your body is yours again (say how it was, if you like)");
+                        if (st.graceFired)
+                        {
+                            Logger.LogInfo(whoPen + " pulled out");
+                            if (!voreInsert)
+                                ModHooks.FireSexEnded(owner, owner != null ? owner.GetInstanceID() : 0,
+                                    _kobold, _kobold != null ? _kobold.GetInstanceID() : 0,
+                                    st.hole, model);
+                            PushWorldEvent(voreInsert
+                                ? "[vore-pen] the vore insert (" + whoPen + ") withdrew/lost grip — your " + st.hole + " settles closed again"
+                                : "[sex] " + whoPen + " withdrew — that round is over; your body is yours again (say how it was, if you like)");
+                        }
+                        else
+                        {
+                            // A split-second snap: the game's magnetic auto-insert found a
+                            // hole for a moment and let go. Imperfect game controls — NOT
+                            // sex, NOT unconsented sex: no event, no hook, no perception
+                            // change, just a quiet log line for the record.
+                            Logger.LogInfo("brief contact: " + whoPen + " (" + st.hole + ") snapped in and out within "
+                                + (now - st.firstT).ToString("0.0") + "s — under the [Sex] PenGraceSec window; game physics, not sex");
+                        }
                     }
                 }
             }
@@ -1839,13 +1889,49 @@ namespace KKLLMNPC
         }
 
         // True if any penetrator was inside within the last ~3 seconds.
+        // Does this _pen entry count RIGHT NOW? Fresh (the penetrator stopped
+        // sending events) AND either the swallow system's meal machinery (deliberate
+        // — counts immediately) or a REAL contact that has dwelled through the
+        // [Sex] PenGraceSec window. A split-second magnetic snap never counts
+        // (2026-12-14 Rose's field report — see ContactCore.PenGracePassed).
+        private bool PenEntryCounts(PenState st, float now)
+        {
+            if (st == null || now - st.lastT >= 3f) return false;
+            if (ContactCore.IsVoreInsertName(st.name)) return true;
+            return ContactCore.PenGracePassed(st.firstT, now, PenGraceSec());
+        }
+
+        // Same rule for the penetrating direction (_dickIn): the meal machinery
+        // (our body riding the eater's virtual "vore:<meal>" shaft) counts
+        // immediately; a real dick-in must dwell.
+        private bool DickEntryCounts(object key, PenState st, float now)
+        {
+            if (st == null || now - st.lastT >= 3f) return false;
+            try
+            {
+                var l = key as KKPenetratorListener;
+                if (l != null && l.source != null && l.source.gameObject != null
+                    && ContactCore.IsVorePenGoName(l.source.gameObject.name)) return true;
+            }
+            catch (Exception) { }
+            return ContactCore.PenGracePassed(st.firstT, now, PenGraceSec());
+        }
+
+        // [Sex] PenGraceSec with a safe fallback (the clamp in Main.cs keeps it 0..10).
+        private float PenGraceSec()
+        {
+            try { if (Plugin != null && Plugin._cfgPenGrace != null) return Plugin._cfgPenGrace.Value; }
+            catch (Exception) { }
+            return 2f;
+        }
+
         private bool IsPenetrated()
         {
             lock (_pen)
             {
                 if (_pen.Count == 0) return false;
                 float now = Time.unscaledTime;
-                foreach (var kv in _pen) if (now - kv.Value.lastT < 3f) return true;
+                foreach (var kv in _pen) if (PenEntryCounts(kv.Value, now)) return true;
                 return false;
             }
         }
@@ -1857,7 +1943,7 @@ namespace KKLLMNPC
             {
                 if (_dickIn.Count == 0) return false;
                 float now = Time.unscaledTime;
-                foreach (var kv in _dickIn) if (now - kv.Value.lastT < 3f) return true;
+                foreach (var kv in _dickIn) if (DickEntryCounts(kv.Key, kv.Value, now)) return true;
                 return false;
             }
         }
@@ -1879,7 +1965,7 @@ namespace KKLLMNPC
                     foreach (var kv in _pen)
                     {
                         var st = kv.Value;
-                        if (now - st.lastT >= 3f) continue;
+                        if (!PenEntryCounts(st, now)) continue;
                         // Own equipment registering against own holes is a misread of a
                         // gained/bred body — it is never a partner.
                         try
@@ -1900,7 +1986,7 @@ namespace KKLLMNPC
                     foreach (var kv in _dickIn)
                     {
                         var st = kv.Value;
-                        if (now - st.lastT >= 3f) continue;
+                        if (!DickEntryCounts(kv.Key, st, now)) continue;
                         try
                         {
                             var ownKb = st.src != null ? st.src.GetComponentInParent<Kobold>() : null;
@@ -1980,7 +2066,7 @@ namespace KKLLMNPC
                         foreach (var kv in _pen)
                         {
                             var st = kv.Value;
-                            if (now - st.lastT < 3f)
+                            if (PenEntryCounts(st, now))
                                 return "being_filled_by:" + PartnerName(st.src, st.name);
                         }
                 }
@@ -1990,7 +2076,7 @@ namespace KKLLMNPC
                         foreach (var kv in _dickIn)
                         {
                             var st = kv.Value;
-                            if (now - st.lastT < 3f)
+                            if (DickEntryCounts(kv.Key, st, now))
                                 return "inside:" + PartnerName(st.src, st.name);
                         }
                 }
@@ -2031,7 +2117,9 @@ namespace KKLLMNPC
         }
 
         // Vore-aware split of _pen: a labeled "vore-insert:" entry is the swallowed
-        // MEAL acting as the shaft — real-sex signaling must never count it.
+        // MEAL acting as the shaft — real-sex signaling must never count it — and a
+        // real entry only counts once it has DWELLED through [Sex] PenGraceSec
+        // (split-second snaps are game-physics bumps, not sex; 2026-12-14).
         private bool HasRealPenetration()
         {
             lock (_pen)
@@ -2040,7 +2128,8 @@ namespace KKLLMNPC
                 foreach (var kv in _pen)
                 {
                     if (kv.Value == null || now - kv.Value.lastT >= 3f) continue;
-                    if (!ContactCore.IsVoreInsertName(kv.Value.name)) return true;
+                    if (ContactCore.IsVoreInsertName(kv.Value.name)) continue;
+                    if (ContactCore.PenGracePassed(kv.Value.firstT, now, PenGraceSec())) return true;
                 }
                 return false;
             }
@@ -2078,7 +2167,7 @@ namespace KKLLMNPC
                             && ContactCore.IsVorePenGoName(l.source.gameObject.name)) continue;
                     }
                     catch (Exception) { }
-                    return true;
+                    if (ContactCore.PenGracePassed(kv.Value.firstT, now, PenGraceSec())) return true;
                 }
                 return false;
             }

@@ -395,6 +395,16 @@ internal static class TestSwallow
         True(SwallowLogic.TryParseEffect("hold", out mEndo, out cEndo, out badEndo) && mEndo == SwallowEffect.Endo, "endo: parse 'hold'");
         True(SwallowLogic.TryParseEffect("non-fatal", out mEndo, out cEndo, out badEndo) && mEndo == SwallowEffect.Endo, "endo: parse 'non-fatal'");
 
+        // South-vore landing tiers (2026-12-14, Rose's field report): getting
+        // JOSTLED about by game physics must never swallow anyone — only the
+        // deliberate crouch-intent tier is always allowed; the accident tier
+        // (no crouch, hard landing) needs the explicit [LittleTreats]
+        // SwallowSouthAccidents opt-in.
+        Eq(true, SwallowLogic.SouthLandingAllowed(true, false), "crouch intent always lands (accidents off)");
+        Eq(true, SwallowLogic.SouthLandingAllowed(true, true), "crouch intent always lands (accidents on)");
+        Eq(false, SwallowLogic.SouthLandingAllowed(false, false), "jostled accident is gated OFF by default");
+        Eq(true, SwallowLogic.SouthLandingAllowed(false, true), "jostled accident allowed only with the opt-in");
+
         if (_failed == 0) Console.WriteLine("test_swallow: all OK");
         else Console.WriteLine("test_swallow: " + _failed + " failure(s)");
         Environment.Exit(_failed);

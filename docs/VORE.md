@@ -67,6 +67,10 @@ fed them, and the dropper's `drop` result says `force_fed` instead of "dropped".
 - Player bodies can never be swallowed by the NPC swallow gestures or force-feeding —
   the only player-victim path is spectate (below).
 - An eater already digesting someone refuses another.
+- South vore (a flung body landing on another) has TWO tiers since 1.15.0: the
+  deliberate crouch-intent landing always fires, and the bare HARD-LANDING
+  accident tier needs `[LittleTreats] SwallowSouthAccidents` (off by default —
+  jostle physics must never eat anyone by accident; 2026-12-14 field report).
 
 ## Eater awareness (NPC eaters too)
 
@@ -121,6 +125,7 @@ nothing moves.
 | `SwallowLookUpDot` | ≈0.94 | how steep the drop-look-up must be to trigger |
 | `SwallowForceFeeding` | true | the head-shove release path |
 | `SwallowDestination` | Off | entry hole + master switch (F7: off/mouth/anal/pussy/dick/nipple); Off disarms all release triggers; Dick anchors on the eater's own groin |
+| `SwallowSouthAccidents` | false | the accident tier of south vore (a flung body hard-landing swallows the one it lands on) — off: only the deliberate crouch-intent tier fires |
 | `SwallowEffect` | Egg | Egg / BellyEgg / Grow / Destroy |
 | `SwallowGrowLarger` / `SwallowGrowStrength` | on | Grow-mode takes |
 | `SwallowGrowSex` | on | Grow-mode curves/groin take |

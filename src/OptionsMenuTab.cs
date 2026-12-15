@@ -315,7 +315,7 @@ namespace KKLLMNPC
         private static readonly string[][] Tabs =
         {
             new[] { "KKLLM",         "LLM", "General", "Memory", "Autonomy" },
-            new[] { "KK Console",    "Console", "AgentFSM" },
+            new[] { "KK Console",    "Console" },
             new[] { "KK Senses",     "Senses", "Vision" },
             new[] { "KK Movement",   "Movement" },
             new[] { "KK Vore",       "LittleTreats", "Needs", "Intoxication" },
@@ -369,8 +369,6 @@ namespace KKLLMNPC
             new Opt("Console", "HistoryMessages", "Console history lines", 0, 60),
             new Opt("Console", "AutoScreenshotTicks", "Auto screenshot ticks", 0, 50),
             new Opt("Console", "NativeTools", "Native tools"),
-            // ---- AgentFSM ----
-            new Opt("AgentFSM", "Mode", "State machine mode"),
             // ---- Senses ----
             new Opt("Senses", "RayCount", "Ray count", 1, 32),
             new Opt("Senses", "RayRange", "Ray range (m)", 5, 100),

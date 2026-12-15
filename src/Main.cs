@@ -21,7 +21,7 @@ using Photon.Realtime;
 
 namespace KKLLMNPC
 {
-    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.14.0")]
+    [BepInPlugin("com.kk.llmnpc", "KKLLMNPC", "1.15.0")]
     public partial class LLMNPCPlugin : BaseUnityPlugin, Photon.Realtime.IOnEventCallback
     {
         // Expose logger for NPCInstance (BaseUnityPlugin.Logger is protected).
@@ -139,7 +139,8 @@ namespace KKLLMNPC
         internal ConfigEntry<float> _cfgMapRayDepth;
         internal ConfigEntry<bool> _cfgSceneKnowledge;
         internal ConfigEntry<string> _cfgSceneDumpDir;
-        internal ConfigEntry<string> _cfgAgentFsmMode;
+        // [Sex] — contact semantics (the penetration dwell grace, 2026-12-14).
+        internal ConfigEntry<float> _cfgPenGrace;
         internal ConfigEntry<int> _cfgMaxNPCs;
         internal ConfigEntry<bool> _cfgSpawnMissing;
         internal ConfigEntry<bool> _cfgRadarEnabled;
@@ -465,6 +466,8 @@ namespace KKLLMNPC
                 "Reincarnation (2026-11-16): the chance (0..1) that a fully-consumed Destroy-fate victim refuses the end — an egg carrying THEIR OWN body slips free (a soul egg), their saved life linked for rebirth: plant it in soil and they return as themselves, memories intact. The eater is told what they hold ('their SECOND CHANCE; yours to deliver or devour'). 0 = never (final deaths are final); 1 = every destruction leaves an egg. Grow absorbs stay integrated — no second chance for those.");
             _cfgSwallowSafeDropKey = Config.Bind("LittleTreats", "SwallowSafeDropKey", "LeftShift",
                 "SAFE DROP: hold this key while releasing a held kobold and NO swallow trigger fires for that drop — they just land. The fix for accidental vore when PLACING kobolds at work stations near each other (or below yourself): place freely with the key held, no arming/disarming needed. Any Unity KeyCode name works (LeftShift, RightShift, LeftControl…); empty = off (every armed drop gesture can trigger).");
+            _cfgSwallowSouthAccidents = Config.Bind("LittleTreats", "SwallowSouthAccidents", false,
+                "ACCIDENT-TIER south vore (the 'hard landing' physics path): OFF (default) = only a DELIBERATE crouch-intent fall (you held crouch through the descent) lands a south swallow — a bare high-speed fall that dumps you on top of another kobold just knocks the air out of them. ON = the old accident tier too: any fast fall landing near a kobold can swallow them through the faller's south hole. OFF is the 2026-12-14 fix — being grabbed, jostled and flung by the game's physics accidentally ate two kobolds (and the chat abort command no longer exists to undo it). The deliberate INSERT button and the crouch tier are unaffected either way.");
             _cfgSwallowGrowLarger = Config.Bind("LittleTreats", "SwallowGrowLarger", true,
                 "[SwallowEffect=Grow] gain the consumed person's size: baseSize += 10% of theirs (see SwallowGrowPercent) — you visibly grow (the game's size inflate gene).");
             _cfgSwallowGrowStrength = Config.Bind("LittleTreats", "SwallowGrowStrength", true,
@@ -571,8 +574,6 @@ namespace KKLLMNPC
                 "Ingest a static scene-dump (world gazetteer) so find/go_to work MAP-WIDE: live senses only reach ~30m, but the dump knows where every station, nest, egg, soil tile and structure sits — 'find my egg' resolves across the whole map and go_to creates a real path to it. Dumps are the *.full.json snapshots from the KodotKare port tooling; the file whose 'scene' field (or filename) matches the running scene is loaded once per scene on a background thread. Off or no dump = live-only behavior, unchanged.");
             _cfgSceneDumpDir = Config.Bind("SceneKnowledge", "DumpDir", "",
                 "Directory holding the scene-dump *.full.json files. Empty = the gazetteer is off (live senses only). Example: the KodotKare port's scene_dumps/scene folder.");
-            _cfgAgentFsmMode = Config.Bind("AgentFSM", "Mode", "assist",
-                "The LLM-programmed state machine (v1.12.0): each agent owns a behavior machine stored as its 'fsm' skill (seeded with a standard one; edit with 'skill add fsm | state idle ; on chat \"hello\" -> say \"Hi\" then goto busy' — line by line). off = machines don't run. assist = the machine acts first on each turn's events, the LLM still polls every beat (safe rollout). full = a machine that consumed every event SKIPS the LLM turn entirely — the token economy for multi-avatar play, with a forced-poll ladder (direct chat never skips; a periodic check-in hands the model a digest so it can refine the machine). Machines persist as skills, so saved lives and inherited bodies carry the behavior culture forward.");
             _cfgVisionEvery = Config.Bind("Vision", "EveryNTicks", 3, "Run the vision pass every N action ticks (lower = more aware, slower)");
             _cfgVisionPrompt = Config.Bind("Vision", "Prompt",
                 "",
@@ -689,6 +690,9 @@ namespace KKLLMNPC
             _cfgNonConsentFlagThreshold = Config.Bind("NonConsent", "FlagThreshold", 0.6f,
                 "[NonConsent.Enabled] running score at which a model is flagged. One strong refusal flags immediately regardless; weak signals (soft moralising) accumulate until the running total reaches this. 0 disables the accumulator (strong signals only). A clean pass resets the counter, so an occasional in-word 'that's too far' never flags a model on its own.");
 
+            _cfgPenGrace = Config.Bind("Sex", "PenGraceSec", 2f,
+                "How long a penetration must DWELL before it counts as sex (seconds, clamped 0-10; 0 = the old first-frame behavior). The game's magnetic auto-insert snaps a shaft into a hole for a split second when bodies stand too close — imperfect controls, not an invitation. Inside the grace window a contact carries NO sex semantics: no [sex] world event, no ModHooks SexStarted/Ended, no stim source, and the touch/partner perception stays clean. Withdraw before the window and it is logged as a brief game-physics bump — nothing else happens. Sustained penetration fires everything once the window passes. The swallow system's vore-insert machinery is deliberate and unaffected. (2026-12-14, Rose's field report: split-second accidental insertions were reading as unwanted sex and flooding chat with explicit roleplay or refusals.)");
+
             _cfgRecordData = Config.Bind("DataRecord", "Enabled", false,
                 "Record every LLM round-trip — the exact messages the model saw (system prompts deduped by reference), any tools vocabulary, the response (content + tool_calls), salvage marks and wall-time — to BepInEx/config/kkllmnpc_turns.jsonl. First-person frame images are materialized ONCE per unique frame (content-hash deduped) to BepInEx/config/kkllmnpc_turns_media/ and referenced by name in the turn records, so a vision-capable fine-tune can train on what the NPC actually saw. Modes: console/act/name/vision. This is fine-tuning/eval fuel: run a few playtests with it on, then train on your own sessions. All content stays on this machine; off by default.");
             _cfgRecordMaxMb = Config.Bind("DataRecord", "MaxMb", 400,
@@ -738,6 +742,7 @@ namespace KKLLMNPC
             _cfgCamFarClip.Value = Mathf.Clamp(_cfgCamFarClip.Value, 1f, 500f);
             _cfgCamForward.Value = Mathf.Clamp(_cfgCamForward.Value, -2f, 5f);
             _cfgCommentTemp.Value = Mathf.Clamp(_cfgCommentTemp.Value, 0f, 2f);
+            _cfgPenGrace.Value = Mathf.Clamp(_cfgPenGrace.Value, 0f, 10f);
             _cfgAutoFindRange.Value = Mathf.Clamp(_cfgAutoFindRange.Value, 1f, 500f);
             _cfgPathCell.Value = Mathf.Clamp(_cfgPathCell.Value, Consts.MinPathCellSize, Consts.MaxPathCellSize);
             _cfgNavRadius.Value = Mathf.Clamp(_cfgNavRadius.Value, 0.5f, 3f);

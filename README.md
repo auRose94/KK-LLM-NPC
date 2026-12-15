@@ -220,8 +220,13 @@ Configuration is documented in full — every section, key, default and range �
   (incl. the **3D nav core**: volumetric sparse-voxel pathfinding built from the
   cached world map — caves, shafts and over/under floors route properly)
 - **`[Memory]` / `[Farming]` / `[Autonomy]`** — long-run behavior
-- **`[LittleTreats]`** — opt-in oddities (nothing on by default), plus
-  `[Multiplayer]`, `[Web]`, `[Debug]`, `[DataRecord]`
+- **`[LittleTreats]`** — opt-in oddities (nothing on by default; 1.15.0 added
+  `SwallowSouthAccidents` — off, so a jostled hard landing never starts a
+  swallow), plus `[Multiplayer]`, `[Web]`, `[Debug]`, `[DataRecord]`
+- **`[Sex]`** — the penetration dwell grace (`PenGraceSec`, default 2 s): the
+  game's magnetic auto-insert snaps into holes for a split second; only a
+  contact that DWELLS carries sex semantics (events, hooks, perception) —
+  brief snaps are logged as game-physics bumps, never as unwanted sex
 - **`[OptionsMenu]`** — in-game options-menu integration: the game's own
   Options screen gains KKLLM category tabs (native sliders/dropdowns, live
   edits, same keys as the WebUI)

@@ -118,6 +118,26 @@ internal static class TestContact
         True(!ContactCore.IsVorePenGoName("Penis_A"), "ordinary go-name not a virtual pen");
         True(!ContactCore.IsVorePenGoName(null), "null go-name");
 
+        // ---- the penetration dwell grace (2026-12-14, Rose's field report): the
+        // game's magnetic auto-insert snaps a shaft into a hole for a split second
+        // when two bodies stand too close. Imperfect controls — NOT sex: a
+        // penetration only carries sex semantics once it has DWELLED through the
+        // [Sex] PenGraceSec window. (Body.cs applies this to BOTH directions and
+        // to every perception read; the decision itself is pure, pinned here.)
+        True(!ContactCore.PenGracePassed(10f, 10.2f, 2f), "0.2s magnetic snap — inside grace, does not count");
+        True(!ContactCore.PenGracePassed(10f, 11.9f, 2f), "1.9s still inside grace — does not count");
+        True(ContactCore.PenGracePassed(10f, 12f, 2f), "exactly at the window — counts");
+        True(ContactCore.PenGracePassed(10f, 15f, 2f), "sustained contact — counts");
+        // A snap-then-hold sequence (the real field-report shape): the entry and
+        // the first tick are inside grace, the later tick flips it.
+        bool countedEarly = ContactCore.PenGracePassed(100f, 100.3f, 2f);
+        bool countedLate = ContactCore.PenGracePassed(100f, 102.5f, 2f);
+        True(!countedEarly && countedLate, "snap-then-hold: inside grace early, past it late");
+        // grace 0 = the old first-frame behavior; unknown firstT never stalls.
+        True(ContactCore.PenGracePassed(100f, 100.001f, 0f), "grace 0 disables the grace (old behavior)");
+        True(ContactCore.PenGracePassed(0f, 10.2f, 2f), "unknown firstT treated as passed");
+        True(ContactCore.PenGracePassed(-1e9f, 10.2f, 2f), "sentinel firstT treated as passed");
+
         if (_failed == 0) Console.WriteLine("test_contact: all OK");
         else Console.WriteLine("test_contact: " + _failed + " failure(s)");
         Environment.Exit(_failed);
